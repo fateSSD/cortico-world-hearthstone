@@ -1,0 +1,25 @@
+{
+  "schemaVersion": 1,
+  "hsBuild": 258741,
+  "sourceEtag": "W/\"5cd46210c02225c7cee9f4c492810409-2\"",
+  "sourceLastModified": "Tue, 01 Dec 2026 18:22:02 GMT",
+  "locale": "zhCN",
+  "updatedAt": "2026-12-03T13:10:19Z",
+  "bgSeasonTag": "S12_TIMEWARPED_TRINKETS",
+  "files": {
+    "constructed": {
+      "path": "cards_constructed.min.json",
+      "count": 7630,
+      "sha256": "78fa1bba13d32840568a2299fb2d6384a43656c9b0b5e20d8cebf1addc1c3866"
+    },
+    "battlegrounds": {
+      "path": "cards_bg.min.json",
+      "count": 5041,
+      "sha256": "ecc4e4860371672af3f0cc06b22a9b4066caf4f8663f28b814ce6b3cb1d4e48f"
+    },
+    "seasonRules": {
+      "path": "bg_season_rules.json",
+      "sha256": "9ce545cb4fd7e50ef91254381f7ed9f650ca0c86333844cc1453965b4325d592"
+    }
+  }
+}

@@ -96,6 +96,8 @@ export interface HearthstoneConfigSection extends WorldSection {
    * 那是同步盘的事。换位置是整件事的重点：换个盘、换台机器都能接着读。
    */
   diaryDir: string;
+  /** 可选：双模式瘦身卡库远端 meta.json 地址（留空时不主动联网）。 */
+  cardCatalogMetaUrl?: string;
 }
 
 export const HEARTHSTONE_DEFAULTS = (): HearthstoneConfigSection => ({
@@ -119,6 +121,7 @@ export const HEARTHSTONE_DEFAULTS = (): HearthstoneConfigSection => ({
   llmModel: 'deepseek-chat',
   llmBaseUrl: 'https://api.deepseek.com',
   diaryDir: '',
+  cardCatalogMetaUrl: '',
 });
 
 /** 设置页的分组。键是 cfg 的点分路径。 */

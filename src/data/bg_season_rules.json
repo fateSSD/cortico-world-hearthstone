@@ -1,0 +1,122 @@
+{
+  "seasonId": "S12_TIMEWARPED_TRINKETS",
+  "globalRuleRules": [
+    {
+      "matchCardTypes": ["BATTLEGROUND_ANOMALY"],
+      "matchZones": ["PLAY", "SETASIDE"]
+    },
+    {
+      "matchCardIds": ["BG34_BlackMarket"],
+      "matchGameTags": { "BACON_ALT_TAVERN_SYSTEM_ACTIVE": "1" },
+      "matchZones": ["PLAY", "SETASIDE"],
+      "defaultName": "时空扭曲酒馆系统",
+      "defaultSummary": "特定回合开启时空扭曲酒馆抉择"
+    }
+  ],
+  "personalSlotRules": [
+    {
+      "category": "TRINKET",
+      "matchCardTypes": ["BATTLEGROUND_TRINKET"],
+      "matchZones": ["PLAY"],
+      "statusTemplate": "已装备",
+      "milestoneOnZone": "PLAY"
+    },
+    {
+      "category": "QUEST_REWARD",
+      "matchCardTypes": ["BATTLEGROUND_QUEST_REWARD"],
+      "matchZones": ["PLAY"],
+      "statusTemplate": "已激活",
+      "milestoneOnZone": "PLAY"
+    },
+    {
+      "category": "BUDDY",
+      "matchCardTypes": ["BATTLEGROUND_HERO_BUDDY", "BATTLEGROUND_BUDDY_BUTTON"],
+      "matchZones": ["PLAY", "SETASIDE"],
+      "costTag": "COST",
+      "inPlayStatus": "已在场",
+      "statusTemplate": "解锁需 {cost} 金币",
+      "defaultStatus": "未解锁"
+    },
+    {
+      "category": "QUEST",
+      "matchCardTypes": ["BATTLEGROUND_QUEST", "SPELL"],
+      "matchZones": ["SECRET", "PLAY"],
+      "requireSecretOrTag": "QUEST_PROGRESS_TOTAL",
+      "matchCardIdPattern": "Quest",
+      "progressTag": "QUEST_PROGRESS",
+      "totalTag": "QUEST_PROGRESS_TOTAL",
+      "doneTag": "QUEST_COMPLETED",
+      "doneStatus": "已完成",
+      "statusTemplate": "进度 {progress}/{total}",
+      "fallbackTag": "TAG_SCRIPT_DATA_NUM_1",
+      "fallbackTemplate": "剩余 {value}",
+      "defaultStatus": "进行中"
+    },
+    {
+      "category": "OTHER",
+      "matchCardTypes": ["SPELL"],
+      "matchZones": ["SECRET", "PLAY"],
+      "requireSecretOrTag": "QUEST_PROGRESS_TOTAL",
+      "excludeCardIdPattern": "Quest",
+      "progressTag": "QUEST_PROGRESS",
+      "totalTag": "QUEST_PROGRESS_TOTAL",
+      "doneTag": "QUEST_COMPLETED",
+      "doneStatus": "已完成",
+      "statusTemplate": "进度 {progress}/{total}",
+      "fallbackTag": "TAG_SCRIPT_DATA_NUM_1",
+      "fallbackTemplate": "剩余 {value}",
+      "defaultStatus": "进行中"
+    },
+    {
+      "category": "OTHER",
+      "matchCardIds": ["BG34_BlackMarket"],
+      "matchZones": ["PLAY", "SETASIDE"],
+      "inProgressTag": "BACON_ALT_TAVERN_IN_PROGRESS",
+      "coinTag": "BACON_ALT_TAVERN_COIN",
+      "inProgressTemplate": "进行中（扭曲币 {coin}）",
+      "fallbackTag": "TAG_SCRIPT_DATA_NUM_1",
+      "fallbackTemplate": "还剩 {value} 回合",
+      "defaultStatus": "已就绪"
+    }
+  ],
+  "choiceSourceRules": [
+    {
+      "choiceType": "TRIPLE_DISCOVER",
+      "title": "三连发现",
+      "matchSourceCardIdPattern": "TB_BaconShop_Triples|Triples"
+    },
+    {
+      "choiceType": "MECHANIC_CHOICE",
+      "title": "饰品抉择",
+      "matchSourceTypes": ["BATTLEGROUND_TRINKET"],
+      "matchOptionCardTypes": ["BATTLEGROUND_TRINKET"]
+    },
+    {
+      "choiceType": "MECHANIC_CHOICE",
+      "title": "任务抉择",
+      "matchSourceTypes": ["BATTLEGROUND_QUEST", "BATTLEGROUND_QUEST_REWARD"],
+      "matchOptionCardTypes": ["BATTLEGROUND_QUEST", "BATTLEGROUND_QUEST_REWARD"]
+    },
+    {
+      "choiceType": "MECHANIC_CHOICE",
+      "titleTemplate": "{sourceName}抉择",
+      "matchSourceCardIdPattern": "BlackMarket|Trinket|Quest|Darkmoon|Anomaly|Buddy|OldGod",
+      "matchOptionCardTypes": [
+        "BATTLEGROUND_TRINKET",
+        "BATTLEGROUND_ANOMALY",
+        "BATTLEGROUND_QUEST",
+        "BATTLEGROUND_QUEST_REWARD",
+        "BATTLEGROUND_HERO_BUDDY"
+      ]
+    }
+  ],
+  "aliases": {
+    "铜须": "布莱恩·铜须",
+    "瑞文": "提图斯·瑞文戴尔",
+    "瑞文戴尔": "提图斯·瑞文戴尔",
+    "火车王": "火车王里诺艾",
+    "泰蕾": "泰蕾苟萨",
+    "大帝": "德纳修斯大帝",
+    "阿凯": "挂机的阿凯"
+  }
+}

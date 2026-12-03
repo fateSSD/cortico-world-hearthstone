@@ -104,27 +104,54 @@ export function resolvePowerLog(ctx: Ctx): { path: string; why: string } | null 
  * 一份日志会一直长(一局约 2.5MB,一天可能上百 MB),32MB 意味着每次重启都要同步读
  * 32MB 再找开局,白白拖慢启动。8MB 能装三局,足够找到当前这一局的起点。
  */
-const FULL_READ_CAP = 8 * 1024 * 1024;
+const BACKFILL_CHUNK_BYTES = 2 * 1024 * 1024;
+const MAX_BACKSCAN_BYTES = 64 * 1024 * 1024;
+const CREATE_GAME_NEEDLE = 'GameState.DebugPrintPower() - CREATE_GAME';
+
+/**
+ * 反向分块检索最近一次服务器权威 `CREATE_GAME` 所在行的起始字节偏移。
+ *
+ * 战棋单局动辄 20–50 MB，固定 8 MB 回看经常落空；按 2 MB 分块反向扫描（最多 64 MB），
+ * 命中最后一个 `GameState.DebugPrintPower() - CREATE_GAME` 即停，避免大文件整份读入内存。
+ */
+export function findLastCreateGameOffset(path: string, size: number, chunkBytes = BACKFILL_CHUNK_BYTES): number {
+  if (size <= 0) return 0;
+  const minStart = Math.max(0, size - MAX_BACKSCAN_BYTES);
+  const overlap = 256;
+  let cursor = size;
+  let fd: number | null = null;
+  try {
+    fd = openSync(path, 'r');
+    while (cursor > minStart) {
+      const readStart = Math.max(minStart, cursor - chunkBytes);
+      const readEnd = Math.min(size, cursor + overlap);
+      const len = readEnd - readStart;
+      if (len <= 0) break;
+      const buf = Buffer.allocUnsafe(len);
+      const got = readSync(fd, buf, 0, len, readStart);
+      const text = buf.subarray(0, got).toString('utf8');
+      let at = text.lastIndexOf(CREATE_GAME_NEEDLE);
+      if (at < 0) at = text.lastIndexOf('CREATE_GAME');
+      if (at >= 0) {
+        const lineStart = text.lastIndexOf('\n', at);
+        return readStart + (lineStart < 0 ? 0 : lineStart + 1);
+      }
+      cursor = readStart;
+    }
+    return minStart;
+  } catch {
+    return minStart;
+  } finally {
+    if (fd !== null) {
+      try { closeSync(fd); } catch { /* ignore */ }
+    }
+  }
+}
 
 function startOffsetFor(path: string, size: number): number {
   if (size <= 0) return 0;
-  if (size <= FULL_READ_CAP) return 0;
-
-  const start = size - FULL_READ_CAP;
-  let text: string;
-  try {
-    const fd = openSync(path, 'r');
-    const buf = Buffer.allocUnsafe(FULL_READ_CAP);
-    readSync(fd, buf, 0, buf.length, start);
-    closeSync(fd);
-    text = buf.toString('utf8');
-  } catch {
-    return start;
-  }
-  const at = text.lastIndexOf('CREATE_GAME');
-  if (at < 0) return start;
-  const lineStart = text.lastIndexOf('\n', at);
-  return start + (lineStart < 0 ? 0 : lineStart + 1);
+  if (size <= BACKFILL_CHUNK_BYTES) return 0;
+  return findLastCreateGameOffset(path, size);
 }
 
 /**
@@ -246,9 +273,10 @@ export class PowerLogTail {
     const nextPath = found?.path ?? null;
     if (nextPath !== this.current) {
       this.current = nextPath;
+      let initSize = 0;
       if (nextPath) {
-        const size = statSize(nextPath);
-        this.offset = startOffsetFor(nextPath, size);
+        initSize = statSize(nextPath);
+        this.offset = startOffsetFor(nextPath, initSize);
         this.decoder = new StringDecoder('utf8');
         this.partial = '';
         this.lastMtimeMs = 0;

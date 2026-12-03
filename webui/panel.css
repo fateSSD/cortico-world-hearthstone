@@ -84,6 +84,10 @@
   font-size: 13px;
 }
 
+.hs-note-full {
+  flex: 1 1 100%;
+}
+
 /* 主按钮：面板里唯一的动作，做大、做重 */
 .hs-ask {
   appearance: none;

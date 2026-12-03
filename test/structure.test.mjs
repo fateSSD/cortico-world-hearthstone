@@ -98,7 +98,7 @@ test('World 能造出来,全部工具都在,并且都带 handler', () => {
   assert.equal(world.id, 'hearthstone');
   const tools = world.tools();
   const names = tools.map((t) => t.name).sort();
-  assert.deepEqual(names, ['hearthstone_advice', 'hearthstone_diary', 'hearthstone_draft', 'hearthstone_his_style', 'hearthstone_last_game', 'hearthstone_matchup', 'hearthstone_meta', 'hearthstone_plan', 'hearthstone_recent', 'hearthstone_state', 'hearthstone_style', 'hearthstone_tracker', 'hearthstone_watch']);
+  assert.deepEqual(names, ['hearthstone_advice', 'hearthstone_diary', 'hearthstone_draft', 'hearthstone_his_style', 'hearthstone_last_game', 'hearthstone_matchup', 'hearthstone_meta', 'hearthstone_plan', 'hearthstone_recent', 'hearthstone_state', 'hearthstone_style', 'hearthstone_tracker', 'hearthstone_watch', 'hs_bg_get_board', 'hs_bg_get_opponent_history', 'hs_lookup_card']);
   for (const t of tools) {
     assert.equal(typeof t.handler, 'function', `${t.name} 要有 handler`);
     assert.ok(t.tags.length > 0, `${t.name} 要有分类标签`);

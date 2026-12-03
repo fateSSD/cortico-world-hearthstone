@@ -21,8 +21,15 @@ import { HEARTHSTONE_ID, hearthstoneConfigGroups, type HearthstoneConfigSection 
 import { ensureFigurePack, inspectFigurePack, type FigurePackResult } from './figure-pack.ts';
 import { PowerLogTail, describeSearch, looksLikePowerLog, resolvePowerLog } from './log-source.ts';
 import { isCoinCard, PowerLogParser, renderSnapshot, type ActionRecord, type GameSnapshot, type SideState, type TurnPoint } from './parser.ts';
+import { BattlegroundsEngine, bgPhaseNameZh, renderBgBoard, renderBgOpponentHistory } from './bg-engine.ts';
+import { ConstructedEngine } from './constructed-engine.ts';
+import { ModeRouter } from './mode-router.ts';
+import { formatCatalogEntries, initCardCatalog, searchCardCatalog, syncRemoteCardCatalog } from './card-catalog.ts';
+import {
+  GUARDRAIL_TEXT, formatCardNotFound, renderConstructedStartAnchor,
+} from './guardrails.ts';
 import { detectAlerts, endMarker, endText, faceOf, lethalText, startText, surpriseAlerts, toneOf } from './alerts.ts';
-import { panelAdvice, panelAskText, panelStatus, type PanelAdvice, type PanelProgressView, type PanelStatus, type PanelTrackerView } from './panel.ts';
+import { panelAdvice, panelAskText, panelStatus, type PanelAdvice, type PanelBgView, type PanelProgressView, type PanelStatus, type PanelTrackerView } from './panel.ts';
 import {
   describeLimit, describePowerLogging, ensureLogSizeUnlimited, ensurePowerLogging, installDirFromLog,
   logConfigPath, type PowerLogResult,
@@ -328,16 +335,16 @@ interface Decl {
 const STATE_DECL: Decl = {
   name: 'hearthstone_state',
   description:
-    'Current Hearthstone match as the game itself logged it: both heroes (class, health, armor), every minion on the board with attack/health and keywords, hand and deck counts, mana, turn number, whose turn it is, and whether the match has ended. Also reports whether the game log is being read at all. Use this whenever you need to know what is happening right now.',
+    '【仅传统对战使用】Current Hearthstone constructed/arena match as the game itself logged it: both heroes (class, health, armor), every minion on the board with attack/health and keywords, hand and deck counts, mana, turn number, whose turn it is, and whether the match has ended. Also reports whether the game log is being read at all. Use this whenever you need to know what is happening right now.',
   parameters: { type: 'object', additionalProperties: false, properties: {} },
   tags: ['read', 'snapshot'],
-  summary: { zh: '读当前这局的完整局面:双方血量护甲、场面随从、手牌与牌库、水晶、回合归属。', en: 'Reads the current match in full: both sides\' health and armor, the board, hand and deck counts, mana and whose turn it is.' },
+  summary: { zh: '【传统对战】读当前这局的完整局面:双方血量护甲、场面随从、手牌与牌库、水晶、回合归属。', en: '[Constructed] Reads the current match in full: both sides\' health and armor, the board, hand and deck counts, mana and whose turn it is.' },
 };
 
 const RECENT_DECL: Decl = {
   name: 'hearthstone_recent',
   description:
-    'The last few things that happened in the match, oldest first: cards played, attacks, minions that died, each tagged with the turn it happened on and who did it. Use it to remember the run of play rather than guess.',
+    '【仅传统对战使用】The last few things that happened in the match, oldest first: cards played, attacks, minions that died, each tagged with the turn it happened on and who did it. Use it to remember the run of play rather than guess.',
   parameters: {
     type: 'object',
     additionalProperties: false,
@@ -346,7 +353,7 @@ const RECENT_DECL: Decl = {
     },
   },
   tags: ['read'],
-  summary: { zh: '最近发生的事:谁打了什么牌、谁攻击了谁、谁阵亡了,按回合标好。', en: 'The last plays, attacks and deaths, each tagged with its turn.' },
+  summary: { zh: '【传统对战】最近发生的事:谁打了什么牌、谁攻击了谁、谁阵亡了,按回合标好。', en: '[Constructed] The last plays, attacks and deaths, each tagged with its turn.' },
 };
 
 const WATCH_DECL: Decl = {
@@ -368,7 +375,7 @@ const WATCH_DECL: Decl = {
 const LAST_GAME_DECL: Decl = {
   name: 'hearthstone_last_game',
   description:
-    'The match that just finished, for reviewing how it went: both heroes, the final life totals, one line per turn (life, hand size, board on each side), then every play, attack and death in order. Use it when the person asks how they played, what they did wrong, or why they lost.',
+    '【仅传统对战使用】The match that just finished, for reviewing how it went: both heroes, the final life totals, one line per turn (life, hand size, board on each side), then every play, attack and death in order. Use it when the person asks how they played, what they did wrong, or why they lost.',
   parameters: {
     type: 'object',
     additionalProperties: false,
@@ -377,13 +384,13 @@ const LAST_GAME_DECL: Decl = {
     },
   },
   tags: ['read', 'snapshot'],
-  summary: { zh: '上一局的复盘:每回合双方血量与场面,加上全部出牌和攻击。', en: 'The last finished match as a review: per-turn life and board, plus every play and attack.' },
+  summary: { zh: '【传统对战】上一局的复盘:每回合双方血量与场面,加上全部出牌和攻击。', en: '[Constructed] The last finished match as a review: per-turn life and board, plus every play and attack.' },
 };
 
 const ADVICE_DECL: Decl = {
   name: 'hearthstone_advice',
   description:
-    'Everything needed to decide what to play this turn, in one call: the board on both sides, every card in hand by name with its cost and a short note on what it does (only the cards actually affordable are marked), the lethal math through taunts, every minion trade available with who survives, what the opponent could hit for next turn, and any board clear sitting in hand. The last block is a mechanical ranking by fixed rules, not a plan. Use this when the person asks what to play, whether they can kill, or how to handle the board.',
+    '【仅传统对战使用】Everything needed to decide what to play this turn, in one call: the board on both sides, every card in hand by name with its cost and a short note on what it does (only the cards actually affordable are marked), the lethal math through taunts, every minion trade available with who survives, what the opponent could hit for next turn, and any board clear sitting in hand. The last block is a mechanical ranking by fixed rules, not a plan. Use this when the person asks what to play, whether they can kill, or how to handle the board.',
   parameters: {
     type: 'object',
     additionalProperties: false,
@@ -392,7 +399,7 @@ const ADVICE_DECL: Decl = {
     },
   },
   tags: ['read', 'snapshot'],
-  summary: { zh: '这回合怎么打:手牌、斩杀、能做的交换、对面下回合的威胁。', en: 'What to play this turn: hand by name, lethal math, available trades, and next-turn threat.' },
+  summary: { zh: '【传统对战】这回合怎么打:手牌、斩杀、能做的交换、对面下回合的威胁。', en: '[Constructed] What to play this turn: hand by name, lethal math, available trades, and next-turn threat.' },
 };
 
 const DRAFT_DECL: Decl = {
@@ -626,16 +633,114 @@ const MATCHUP_DECL: Decl = {
   },
 };
 
+const BG_BOARD_DECL: Decl = {
+  name: 'hs_bg_get_board',
+  description:
+    '【仅在酒馆战棋对局中使用】只读获取当前《炉石传说》酒馆战棋对局的最新实时面板快照（包含回合数、己方血量/护甲、酒馆等级、当前金币与升本费用、从左到右己方场面随从、手牌、当前激活的个人赛季机制槽位，以及可选的鲍勃酒馆商店列表）。\n\n'
+    + '【什么时候该用】\n'
+    + '- 玩家在招募阶段询问「现在买哪个好」「刷了新牌帮我看看」「这回合升本还是战力」「站位怎么调」，且在上一条招募快照之后玩家可能已经执行过刷新、买卖或升本操作时。\n'
+    + '- 需要确认当前剩余金币、升本差价或商店冻结状态，而最近事件未包含最新变动时。\n\n'
+    + '【什么时候不要用】\n'
+    + '- 系统刚刚推送了本回合的招募阶段开始事件或机制抉择事件，且玩家尚未进行新操作时（直接基于事件快照回答即可，无需重复查询）。\n'
+    + '- 当前处于战斗阶段、传统对战模式或对局已结束时。\n\n'
+    + '【示例调用】\n'
+    + '- 查询完整场面与商店：{"include_shop": true}\n'
+    + '- 仅查看己方阵容、手牌与金币：{"include_shop": false}',
+  parameters: {
+    type: 'object',
+    properties: {
+      include_shop: {
+        type: 'boolean',
+        description: '是否在返回结果中包含当前鲍勃酒馆商店的待购随从与法术列表，默认 true。',
+      },
+    },
+    required: [],
+  },
+  tags: ['read', 'snapshot'],
+  summary: {
+    zh: '【酒馆战棋】读战棋实时场面快照：血甲、本数、金币、升本费、阵容、手牌、赛季机制与商店。',
+    en: '[Battlegrounds] Read live Battlegrounds board snapshot: health/armor, tier, gold, upgrade cost, board, hand, mechanics, and shop.',
+  },
+};
+
+const BG_OPPONENT_HISTORY_DECL: Decl = {
+  name: 'hs_bg_get_opponent_history',
+  description:
+    '【仅在酒馆战棋对局中使用】只读查询本局酒馆战棋中「已交手过的对手」在最后一次交战时的历史阵容快照（包含最后交手回合数、对手英雄名、当时血量与酒馆等级、开战前场上随从列表与关键词条）。\n\n'
+    + '【什么时候该用】\n'
+    + '- 进入招募阶段看到下轮对手是谁，想针对性调整站位（如防狂战斧、防火车王/烈毒、破圣盾）或判断对手战力时。\n'
+    + '- 玩家询问「上次打这家他玩的什么流派」「已交手的几家都在玩什么」时。\n\n'
+    + '【什么时候不要用】\n'
+    + '- 查询本局尚未交手过的对手（日志无法获取未交手对手阵容；若已知下轮对手从未交手，直接告知玩家目前看不到即可）。\n'
+    + '- 当前处于传统对战模式或未在对局中时。\n\n'
+    + '【示例调用】\n'
+    + '- 查询指定对手历史阵容：{"hero_name": "巫妖王"}\n'
+    + '- 汇总本局所有已交手对手的最后一次阵容：{}',
+  parameters: {
+    type: 'object',
+    properties: {
+      hero_name: {
+        type: 'string',
+        description: '目标对手的英雄中文名（支持模糊匹配）。不传或留空时返回本局所有已交手对手的最近一次记录。',
+      },
+    },
+    required: [],
+  },
+  tags: ['read'],
+  summary: {
+    zh: '【酒馆战棋】查已交手对手的最后一次开战阵容快照（不返未交手对手）。',
+    en: '[Battlegrounds] Query last recorded combat board for opponents already met this match.',
+  },
+};
+
+const LOOKUP_CARD_DECL: Decl = {
+  name: 'hs_lookup_card',
+  description:
+    '【全模式通用】只读检索本地炉石卡牌与战棋赛季机制数据库，返回随从、法术、英雄技能、畸变、饰品、任务、任务奖励或伙伴的准确中文名称、费用/星级、种族、基础攻血与官方效果文本。未指定 mode 时自动优先匹配当前活跃对局模式的卡池。\n\n'
+    + '【什么时候该用】\n'
+    + '- 战局快照或抉择弹窗中出现新版本刚更新、热修调整过，或拿不准具体触发条件的卡牌或战棋赛季机制时。\n'
+    + '- 玩家直接询问某张卡牌或赛季机制的具体描述时。\n\n'
+    + '【什么时候不要用】\n'
+    + '- 常见基础牌且效果非常明确时，避免不必要调用拖慢回复节奏。\n\n'
+    + '【示例调用】\n'
+    + '- 按当前活跃模式查询：{"query": "自动机肖像"}\n'
+    + '- 指定战棋卡池查询：{"query": "星元自动机", "mode": "battlegrounds"}',
+  parameters: {
+    type: 'object',
+    properties: {
+      query: {
+        type: 'string',
+        description: '要查询的卡牌名称、赛季机制名称或核心关键字。',
+      },
+      mode: {
+        type: 'string',
+        enum: ['auto', 'constructed', 'battlegrounds'],
+        description: '检索卡池优先级，默认 auto（优先当前活跃对局模式）。',
+      },
+    },
+    required: ['query'],
+  },
+  tags: ['read'],
+  summary: {
+    zh: '双模式本地查卡：检索传统卡牌与战棋随从/酒馆法术/畸变/饰品/任务/伙伴精确文本。',
+    en: 'Unified offline card & Battlegrounds mechanic lookup.',
+  },
+};
+
 export const HEARTHSTONE_TOOL_DECLS: readonly Decl[] = [
   STATE_DECL, ADVICE_DECL, TRACKER_DECL, MATCHUP_DECL, DRAFT_DECL, META_DECL, PLAN_DECL,
   STYLE_DECL, HIS_STYLE_DECL, DIARY_DECL, RECENT_DECL, LAST_GAME_DECL, WATCH_DECL,
+  BG_BOARD_DECL, BG_OPPONENT_HISTORY_DECL, LOOKUP_CARD_DECL,
 ];
 
 export class HearthstoneWorld implements World {
   readonly id = HEARTHSTONE_ID;
   private host: WorldHost | null = null;
   private log: Logger | null = null;
-  private readonly parser = new PowerLogParser(nowIso);
+  private readonly constructed = new ConstructedEngine(nowIso);
+  private readonly parser: PowerLogParser = this.constructed.parser;
+  private readonly bg = new BattlegroundsEngine();
+  private readonly router: ModeRouter;
   private tail: PowerLogTail | null = null;
   private status: WatchStatus = { phase: 'no-log', path: null, note: '还没开始读日志。' };
   /**
@@ -796,6 +901,11 @@ export class HearthstoneWorld implements World {
 
   constructor(opts: HearthstoneWorldOptions) {
     this.opts = opts;
+    this.router = new ModeRouter({
+      bg: this.bg,
+      constructed: this.constructed,
+      nowMs: () => this.nowMs(),
+    });
     this.parser.setHistoryLimit(opts.cfg.historySize);
     this.archivePath = join(opts.dataDir, 'hearthstone-last-game.json');
     this.styleDir = opts.dataDir;
@@ -840,6 +950,19 @@ export class HearthstoneWorld implements World {
   async start(host: WorldHost): Promise<void> {
     this.host = host;
     this.log = host.log;
+    const catSummary = initCardCatalog(this.styleDir);
+    this.log?.info(
+      `双模式卡库就绪(build=${catSummary.hsBuild}, 赛季=${catSummary.bgSeasonTag}, `
+      + `战棋=${catSummary.bgCount}, 传统=${catSummary.constructedCount}, 层=${catSummary.layersLoaded.join('>')})`,
+    );
+    const remoteMetaUrl = (this.cfg.cardCatalogMetaUrl ?? '').trim();
+    if (remoteMetaUrl) {
+      void syncRemoteCardCatalog({ dataDir: this.styleDir, remoteMetaUrl }).then((syncRes) => {
+        if (syncRes.updated) {
+          this.log?.info(`卡库已热更新至 build=${syncRes.hsBuild}（${(syncRes.updatedFiles ?? []).join(', ')}）`);
+        }
+      });
+    }
     // 形象包:那组动作只能由形象包提供(宿主 `act()` 认不出的名字静默丢掉),随包带了一份。
     // 幂等、不抛错 —— 装不上只是「她不能蹦迪」,陪打一步都不少。
     // 那组动作只能由形象包提供。随包带了一份 —— 但**载入时不装**（2026-11-16）。
@@ -943,6 +1066,10 @@ export class HearthstoneWorld implements World {
     }
     const host = this.host;
     if (!host || this.cfg.mode === 'quiet' || !this.cfg.speakTurns || this.musicRunning) return;
+    if (this.router.state === 'ACTIVE_BG') {
+      this.pushBgHandoffSnapshot(host);
+      return;
+    }
     const snap = this.lastSnapshot ?? this.parser.snapshot();
     if (!snap || snap.ended) return;
     const expectedStart = snap.startedAt;
@@ -965,6 +1092,32 @@ export class HearthstoneWorld implements World {
       }, { trigger: 'piggyback' });
     } else {
       const out = renderHandoff();
+      if (out) {
+        void this.push('hearthstone.handoff', senderKey, out, 'piggyback', { tags: ['snapshot'] })
+          .catch((error: unknown) => this.log?.warn(`交接快照推送失败:${(error as Error).message}`));
+      }
+    }
+  }
+
+  private pushBgHandoffSnapshot(host: WorldHost): void {
+    const expectedMatchId = this.bg.getMatchId();
+    const senderKey = `hs_bg:${expectedMatchId}:handoff`;
+    const renderBgHandoff = (): string | null => {
+      if (this.cfg.mode === 'quiet' || !this.cfg.speakTurns || this.musicRunning) return null;
+      if (this.router.state !== 'ACTIVE_BG' || this.bg.getMatchId() !== expectedMatchId || this.bg.isEnded()) return null;
+      const st = this.bg.snapshot();
+      const hp = st.hero ? `${st.hero.health} 血${st.hero.armor ? ` + ${st.hero.armor} 护甲` : ''}` : '血量未知';
+      return `[handoff] 酒馆战棋快照 · 第 ${st.turn} 回合（${bgPhaseNameZh(st.phase)}）· ${hp} · ${st.tavern.tier} 本 金币 ${st.tavern.goldCurrent}/${st.tavern.goldMax}。需要查看场面请调 hs_bg_get_board。`;
+    };
+    if (typeof host.pushDeferred === 'function' && host.pushDeferred.length > 0) {
+      host.pushDeferred({
+        type: 'hearthstone.handoff',
+        senderKey,
+        tags: ['snapshot'],
+        render: renderBgHandoff,
+      }, { trigger: 'piggyback' });
+    } else {
+      const out = renderBgHandoff();
       if (out) {
         void this.push('hearthstone.handoff', senderKey, out, 'piggyback', { tags: ['snapshot'] })
           .catch((error: unknown) => this.log?.warn(`交接快照推送失败:${(error as Error).message}`));
@@ -1003,7 +1156,8 @@ export class HearthstoneWorld implements World {
   /* ---------- 日志 → 事件 ---------- */
 
   private onSwitch(path: string | null): void {
-    // 换了日志文件:那是新的一局(或炉石重开了),把上一局的状态清干净
+    // 换了日志文件:通知 ModeRouter 保留指纹与可继承对手历史，随后清掉上一局渲染水位
+    this.router.onLogSwitch(path);
     this.lastSnapshot = null;
     this.announcedStart = false;
     this.pushedEnd = false;
@@ -1069,13 +1223,79 @@ export class HearthstoneWorld implements World {
   private onLines(lines: string[], initial = false): void {
     // 先同步「哪一方是你」这个配置 —— 热改要就地生效，不能等重启
     this.syncLocalPref();
-    let delta;
+    let routed;
     try {
-      delta = this.parser.feed(lines);
+      routed = this.router.feed(lines, initial);
     } catch (error) {
       this.log?.warn(`解析对局日志出错:${(error as Error).message}`);
       return;
     }
+
+    const quietRouter = this.cfg.mode === 'quiet' || this.musicRunning;
+
+    // 1. 路由锚点与恢复事件（中途接入 / 断线重连 / 不支持模式 / 降级）
+    const routerEvents = routed.routerEvents;
+    // 2. 酒馆战棋事件流
+    if (routed.state === 'ACTIVE_BG' || routed.bgEvents.length > 0) {
+      // 清空上一局传统对战快照，防止面板/问询读取残留数据
+      this.lastSnapshot = null;
+      const bgSnap = this.bg.snapshot();
+      this.status = {
+        phase: this.bg.isEnded() ? 'ended' : 'in-game',
+        path: this.status.path,
+        note: this.bg.isEnded() ? '这局酒馆战棋已结束。' : `酒馆战棋 · 第 ${bgSnap.turn} 回合（${bgPhaseNameZh(bgSnap.phase)}）。`,
+      };
+      if (!initial) {
+        const KEY = Symbol.for('coopanion.hearthstone.liveAt');
+        (globalThis as Record<symbol, unknown>)[KEY] = !this.bg.isEnded() ? Date.now() : 0;
+      }
+      for (const rev of routerEvents) {
+        if (quietRouter && rev.trigger !== 'flush') continue;
+        this.enqueue(() => this.push(rev.type, rev.senderKey, rev.text, rev.trigger));
+      }
+      if (!quietRouter) {
+        for (const bev of routed.bgEvents) {
+          this.pushBgEngineEvent(bev);
+        }
+      }
+      if (routed.state !== 'ACTIVE_CONSTRUCTED' && !routed.constructedDelta) {
+        return;
+      }
+    } else {
+      for (const rev of routerEvents) {
+        if (quietRouter && rev.trigger !== 'flush') continue;
+        this.enqueue(() => this.push(rev.type, rev.senderKey, rev.text, rev.trigger));
+      }
+    }
+
+    if (routed.state === 'UNSUPPORTED') {
+      this.lastSnapshot = null;
+      this.status = {
+        phase: 'watching',
+        path: this.status.path,
+        note: '当前为未支持模式，已暂停战局解析。',
+      };
+      return;
+    }
+
+    if (routed.state === 'DETECTING') {
+      this.status = {
+        phase: 'watching',
+        path: this.status.path,
+        note: '检测到开局，正在判定模式…',
+      };
+      return;
+    }
+
+    const delta = routed.constructedDelta;
+    if (!delta) {
+      if (routed.state === 'IDLE' && !this.lastSnapshot) {
+        this.status = { ...this.status, phase: 'watching', note: this.status.note || '日志在跟进,还没遇到对局。' };
+      }
+      return;
+    }
+    // 同步 ModeRouter 中途接入或重连产生的历史/锚点后再进传统回合流程
+    const quiet = initial || this.cfg.mode === 'quiet' || this.musicRunning;
     // 补历史告一段落:如果最后那局是刚打完的胜仗,现在才为她跳一下
     if (!initial) this.flushPendingEnd();
     const snapshot = this.parser.snapshot();
@@ -1190,12 +1410,16 @@ export class HearthstoneWorld implements World {
       const modeBrief = snapshot.meta?.gameType && snapshot.meta.gameType !== 'UNKNOWN'
         ? this.progress.briefForMeta(snapshot.meta)
         : undefined;
-      this.enqueue(() => this.push('hearthstone.game.start', 'hearthstone.game.start', `[happy]${startText(snapshot, modeBrief)}`, 'flush'));
+      this.enqueue(() => this.push(
+        'hearthstone.game.start',
+        'hearthstone.game.start',
+        `[happy]${renderConstructedStartAnchor(startText(snapshot, modeBrief))}`,
+        'flush',
+      ));
     }
 
     // 「听歌时让路」：播放器在跑就按安静处理。让的是**主动解说**这一层（回合提醒、告警），
     // 工具调用和被问时的回答不受影响 —— 让路不等于拒答。
-    const quiet = initial || this.cfg.mode === 'quiet' || this.musicRunning;
 
     // 换牌阶段。**这是这一局唯一一次能改起手的机会**,而扩展以前整段没管:
     // 只在第 1 回合说「对局开始」,那时牌早换完了,她只能对着既成事实点评。
@@ -1582,7 +1806,13 @@ export class HearthstoneWorld implements World {
    * 把当前局面带进事件里：她问的时候能顺口说「现在第 9 回合，我 12 血 / 他 20 血」，
    * 比光问一句「这局我来打？」有用得多 —— 他据此判断要不要交出去。
    */
-  private panelSelfPlay(): { ok: boolean } {
+  private panelSelfPlay(): { ok: boolean; message?: string } {
+    if (this.router.state === 'ACTIVE_BG') {
+      return { ok: false, message: '酒馆战棋模式仅支持实时陪打与局面解读，不支持代打操作。' };
+    }
+    if (this.router.state === 'UNSUPPORTED') {
+      return { ok: false, message: '当前为未支持模式，暂不支持代打操作。' };
+    }
     const snap = this.lastSnapshot ?? this.parser.snapshot();
     const live = snap && !snap.ended && snap.turn > 0;
     const where = live
@@ -3005,10 +3235,106 @@ export class HearthstoneWorld implements World {
           return { text: mode === 'quiet' ? '好,我安静看着,你要我说再问。' : '行,我继续解说。' };
         },
       },
+      {
+        name: BG_BOARD_DECL.name,
+        description: BG_BOARD_DECL.description,
+        parameters: BG_BOARD_DECL.parameters,
+        tags: BG_BOARD_DECL.tags,
+        handler: async (args) => ({ text: this.bgBoardReceipt(args.include_shop !== false) }),
+      },
+      {
+        name: BG_OPPONENT_HISTORY_DECL.name,
+        description: BG_OPPONENT_HISTORY_DECL.description,
+        parameters: BG_OPPONENT_HISTORY_DECL.parameters,
+        tags: BG_OPPONENT_HISTORY_DECL.tags,
+        handler: async (args) => ({
+          text: this.bgOpponentHistoryReceipt(typeof args.hero_name === 'string' ? args.hero_name : undefined),
+        }),
+      },
+      {
+        name: LOOKUP_CARD_DECL.name,
+        description: LOOKUP_CARD_DECL.description,
+        parameters: LOOKUP_CARD_DECL.parameters,
+        tags: LOOKUP_CARD_DECL.tags,
+        handler: async (args) => ({
+          text: this.lookupCardReceipt(
+            typeof args.query === 'string' ? args.query : '',
+            args.mode === 'constructed' || args.mode === 'battlegrounds' ? args.mode : 'auto',
+          ),
+        }),
+      },
     ];
   }
 
+  private pushBgEngineEvent(bev: import('./bg-engine.ts').BgEngineEvent): void {
+    const pushMethod = this.host?.pushDeferred;
+    if (bev.deferred && this.host && typeof pushMethod === 'function' && pushMethod.length > 0) {
+      const expectedMatchId = this.bg.getMatchId();
+      const expectedKind = bev.kind;
+      const expectedRound = this.bg.getTurn();
+      const initialText = bev.text;
+      // 同步调用 pushDeferred 后再让其它 async event 走 enqueue
+      pushMethod.call(this.host, {
+        type: bev.type,
+        senderKey: bev.senderKey,
+        tags: bev.tags,
+        render: () => {
+          if (this.cfg.mode === 'quiet' || this.musicRunning) return null;
+          if (this.router.state !== 'ACTIVE_BG' || this.bg.getMatchId() !== expectedMatchId) return null;
+          if (expectedKind === 'recruit') {
+            if (this.bg.isEnded() || this.bg.getPhase() !== 'RECRUIT' || this.bg.getTurn() !== expectedRound) return null;
+            return renderBgBoard(this.bg.snapshot(), true);
+          }
+          return initialText;
+        },
+      }, { trigger: bev.trigger });
+      return;
+    }
+    this.enqueue(() => this.push(bev.type, bev.senderKey, bev.text, bev.trigger, bev.tags ? { tags: bev.tags } : undefined));
+  }
+
+  private constructedGuardrail(): string | null {
+    if (this.router.state === 'ACTIVE_BG') return GUARDRAIL_TEXT.constructed_tool_in_bg;
+    if (this.router.state === 'UNSUPPORTED') return GUARDRAIL_TEXT.tool_in_idle_or_unsupported;
+    if (this.router.context.recovery.syncStatus === 'DEGRADED') return GUARDRAIL_TEXT.sync_degraded_reply;
+    return null;
+  }
+
+  private bgGuardrail(): string | null {
+    if (this.router.state === 'ACTIVE_CONSTRUCTED') return GUARDRAIL_TEXT.bg_tool_in_constructed;
+    if (this.router.state === 'UNSUPPORTED' || this.router.state === 'IDLE' || this.router.state === 'DETECTING') {
+      if (this.router.context.recovery.syncStatus === 'DEGRADED') return GUARDRAIL_TEXT.sync_degraded_reply;
+      return GUARDRAIL_TEXT.tool_in_idle_or_unsupported;
+    }
+    if (this.router.context.recovery.syncStatus === 'DEGRADED') return GUARDRAIL_TEXT.sync_degraded_reply;
+    return null;
+  }
+
+  private bgBoardReceipt(includeShop: boolean): string {
+    const blocked = this.bgGuardrail();
+    if (blocked) return blocked;
+    const prefix = this.router.toolHeaderPrefixes(120);
+    return `${prefix}${renderBgBoard(this.bg.snapshot(), includeShop)}`;
+  }
+
+  private bgOpponentHistoryReceipt(heroName?: string): string {
+    const blocked = this.bgGuardrail();
+    if (blocked) return blocked;
+    const prefix = this.router.toolHeaderPrefixes(120);
+    return `${prefix}${renderBgOpponentHistory(this.bg.snapshot(), heroName)}`;
+  }
+
+  private lookupCardReceipt(query: string, mode: 'auto' | 'constructed' | 'battlegrounds'): string {
+    const clean = query.trim();
+    if (!clean) return '请提供要查询的卡牌名称或赛季机制名称（query）。';
+    const hits = searchCardCatalog(clean, mode, this.router.activeMode, 5);
+    if (!hits.length) return formatCardNotFound(clean);
+    return formatCatalogEntries(hits);
+  }
+
   private stateReceipt(): string {
+    const blocked = this.constructedGuardrail();
+    if (blocked) return blocked;
     const snapshot = this.lastSnapshot ?? this.parser.snapshot();
     if (!snapshot) {
       return this.noGameReceipt();
@@ -3023,7 +3349,8 @@ export class HearthstoneWorld implements World {
       : '';
     // 日志停写时先把这件事摆在最前面:下面的数字全是残影,不能当现在用
     const stalled = this.logStalled();
-    const head = stalled ? `${stalled}\n\n` : '';
+    const routerHead = this.router.toolHeaderPrefixes(120);
+    const head = `${routerHead}${stalled ? `${stalled}\n\n` : ''}`;
     return `${head}${progressLine}${renderSnapshot(snapshot)}\n${lethalText(snapshot)}\n${meta}${tailText}`;
   }
 
@@ -3104,6 +3431,8 @@ export class HearthstoneWorld implements World {
   }
 
   private async adviceReceipt(full: boolean, signal?: AbortSignal): Promise<string> {
+    const blocked = this.constructedGuardrail();
+    if (blocked) return blocked;
     const snapshot = this.lastSnapshot ?? this.parser.snapshot();
     if (!snapshot) return this.noGameReceipt();
     if (snapshot.ended) {
@@ -3112,12 +3441,13 @@ export class HearthstoneWorld implements World {
     const extra = this.adviceExtra(snapshot);
     const advice = advise(snapshot, { keepCards: this.cfg.keepCards, ...extra });
     if (!full) advice.hand = advice.hand.filter((c) => c.playable);
-    const head = snapshot.isMyTurn
+    const routerHead = this.router.toolHeaderPrefixes(120);
+    const head = routerHead + (snapshot.isMyTurn
       ? ''
       // 「局面还会变」说得太轻了 —— 变的方向几乎总是对我不利:他会先动手,
       // 把场上最贵的几只换掉,我下回合的场攻比我现在的少。这句必须点明。
       : '注意:现在不是我的回合,下面这些是给下一个我的回合做参考的 —— **他会先动手**,'
-        + '你现在看到的场攻,他有机会换掉,最好按「最坏情况」那个数算斩杀。\n\n';
+        + '你现在看到的场攻,他有机会换掉,最好按「最坏情况」那个数算斩杀。\n\n');
     const base = head + renderAdvice(advice, snapshot);
 
     const second = await this.modelSecondOpinion(snapshot, advice, signal);
@@ -3134,10 +3464,13 @@ export class HearthstoneWorld implements World {
   }
 
   private recentReceipt(rawLimit: unknown): string {
+    const blocked = this.constructedGuardrail();
+    if (blocked) return blocked;
     const limit = Math.max(1, Math.min(50, Number(rawLimit) || 20));
     const actions = this.parser.recent(limit);
     if (!actions.length) return this.parser.inGame ? '这局还没有可记的动作。' : this.noGameReceipt();
-    return actions.map((a) => `第 ${a.turn} 回合 · ${a.who === 'me' ? '我' : a.who === 'opponent' ? '对手' : '某方'} · ${a.text}`).join('\n');
+    const head = this.router.toolHeaderPrefixes(120);
+    return head + actions.map((a) => `第 ${a.turn} 回合 · ${a.who === 'me' ? '我' : a.who === 'opponent' ? '对手' : '某方'} · ${a.text}`).join('\n');
   }
 
   private noGameReceipt(): string {
@@ -3165,14 +3498,17 @@ export class HearthstoneWorld implements World {
 
   envPromptVars(): Record<string, string> {
     const t = hearthstoneText('zh');
-    const snapshot = this.lastSnapshot ?? this.parser.snapshot();
+    const isBg = this.router.state === 'ACTIVE_BG';
+    const snapshot = isBg ? null : (this.lastSnapshot ?? this.parser.snapshot());
     const stalled = this.logStalled();
     const status = this.status.path
       ? `正在读 ${this.status.path}。${this.status.note}${stalled ? `\n${stalled}` : ''}`
       : this.status.note;
-    const game = snapshot
-      ? `${renderSnapshot(snapshot)}${stalled ? `\n\n${stalled}` : ''}`
-      : t.notInGame;
+    const game = isBg
+      ? `${renderBgBoard(this.bg.snapshot(), false)}${stalled ? `\n\n${stalled}` : ''}`
+      : snapshot
+        ? `${renderSnapshot(snapshot)}${stalled ? `\n\n${stalled}` : ''}`
+        : t.notInGame;
     // 竞技场牌组常驻可见 —— 选牌时最需要「我已经有什么、还缺什么」,
     // 而把它放进环境变量,她每一轮都看得到,不用为看一眼曲线去调一次工具。
     const deck = deckBrief(this.arenaDeck);
@@ -3446,6 +3782,84 @@ export class HearthstoneWorld implements World {
   }
 
   private panelPayload(): { status: PanelStatus; advice: PanelAdvice | null; figure: { status: string; message: string } | null } {
+    const figure = this.figurePack
+      ? { status: this.figurePack.status, message: this.figurePack.message }
+      : null;
+    const auto = { mode: this.cfg.mode, speakTurns: this.cfg.speakTurns, speakAlerts: this.cfg.speakAlerts };
+    const hisReady = existsSync(hisStylePath(this.styleDir));
+    const thoughts = readThoughts(this.diaryDir(), 3);
+
+    if (this.router.state === 'ACTIVE_BG') {
+      const bgSnap = this.bg.snapshot();
+      const prefix = this.router.toolHeaderPrefixes(120).trim();
+      const bgView: PanelBgView = {
+        turn: bgSnap.turn,
+        phase: bgSnap.phase,
+        phaseZh: bgPhaseNameZh(bgSnap.phase),
+        heroName: bgSnap.hero?.name ?? '选英雄中',
+        hp: bgSnap.hero?.health ?? 0,
+        armor: bgSnap.hero?.armor ?? 0,
+        tier: bgSnap.tavern.tier,
+        goldCurrent: bgSnap.tavern.goldCurrent,
+        goldMax: bgSnap.tavern.goldMax,
+        upgradeCost: bgSnap.tavern.upgradeCost,
+        isFrozen: bgSnap.tavern.isFrozen,
+        tribes: bgSnap.availableTribes,
+        boardCount: bgSnap.board.length,
+        boardSummary: bgSnap.board.map((m) => `${m.isGolden ? '金·' : ''}${m.name}(${m.attack}/${m.health})`).join(' · ') || '空场',
+        handCount: bgSnap.hand.length,
+        shopCount: bgSnap.shop.length,
+        ...(bgSnap.nextOpponent ? { nextOpponent: `${bgSnap.nextOpponent.heroName}${bgSnap.nextOpponent.tavernTier ? `(${bgSnap.nextOpponent.tavernTier}本)` : ''}` } : {}),
+        mechanics: [
+          ...bgSnap.seasonMechanics.globalRules.map((g) => g.name),
+          ...bgSnap.seasonMechanics.personalSlots.map((p) => `${p.name}[${p.statusText}]`),
+        ],
+        ...(prefix ? { syncWarning: prefix } : {}),
+      };
+      return {
+        status: {
+          phase: this.bg.isEnded() ? 'ended' : 'in-game',
+          note: this.status.note,
+          turn: bgSnap.turn,
+          myTurn: bgSnap.phase === 'RECRUIT',
+          ended: this.bg.isEnded(),
+          me: null,
+          foe: null,
+          gameMode: 'battlegrounds',
+          modeLabel: '酒馆战棋',
+          bg: bgView,
+          auto,
+          voice: this.cfg.voice,
+          hisReady,
+          thoughts,
+        },
+        advice: null,
+        figure,
+      };
+    }
+
+    if (this.router.state === 'UNSUPPORTED') {
+      return {
+        status: {
+          phase: this.status.path ? 'watching' : 'no-log',
+          note: this.status.note,
+          turn: null,
+          myTurn: false,
+          ended: false,
+          me: null,
+          foe: null,
+          gameMode: 'unsupported',
+          modeLabel: '未支持模式',
+          auto,
+          voice: this.cfg.voice,
+          hisReady,
+          thoughts,
+        },
+        advice: null,
+        figure,
+      };
+    }
+
     const snapshot = this.lastSnapshot ?? this.parser.snapshot();
     const modeLabel = snapshot?.meta?.gameType && snapshot.meta.gameType !== 'UNKNOWN'
       ? formatModeLabel(snapshot.meta)
@@ -3457,22 +3871,20 @@ export class HearthstoneWorld implements World {
       keepCards: this.cfg.keepCards,
       voice: this.cfg.voice,
       // 每 2 秒读一次路径判断，比读全文便宜；面板要的是「那边到底有没有东西」。
-      hisReady: existsSync(hisStylePath(this.styleDir)),
+      hisReady,
     }, {
       modeLabel,
       progress: this.formatProgressPanelView(snapshot),
       tracker: this.formatTrackerPanelView(snapshot),
     });
+    status.gameMode = snapshot ? 'constructed' : 'idle';
     // 感想栏挂在状态外面：它不属于「这局打得怎么样」，是跨对局的东西。
     // 只取 3 条 —— 面板是「一眼看」，不是日志页。
-    status.thoughts = readThoughts(this.diaryDir(), 3);
+    status.thoughts = thoughts;
     return {
       status,
       advice: panelAdvice(snapshot, this.cfg.keepCards, this.adviceExtra(snapshot)),
-      /* 面板上要有个「装形象包」的按钮，就得知道现在是什么状态。 */
-      figure: this.figurePack
-        ? { status: this.figurePack.status, message: this.figurePack.message }
-        : null,
+      figure,
     };
   }
 
@@ -3508,6 +3920,17 @@ export class HearthstoneWorld implements World {
 
   private panelAsk(): { status: PanelStatus; advice: PanelAdvice | null } {
     const payload = this.panelPayload();
+    if (this.router.state === 'ACTIVE_BG') {
+      const bgSnap = this.bg.snapshot();
+      if (this.bg.isEnded()) return payload;
+      this.askSeq += 1;
+      const key = `hearthstone.ask:bg:${bgSnap.turn}:${this.askSeq}`;
+      this.log?.info(`面板要建议(战棋):第 ${bgSnap.turn} 回合`);
+      const prefix = this.router.toolHeaderPrefixes(120);
+      const body = `${prefix}${renderBgBoard(bgSnap, true)}\n他在扩展页上点了「让她看这回合」——这不是自动播报,是他主动问的。用一两句话给出当前酒馆战棋买牌/升本/站位建议。`;
+      this.enqueue(() => this.push('hearthstone.ask', key, body, 'flush'));
+      return payload;
+    }
     const snapshot = this.lastSnapshot ?? this.parser.snapshot();
     const advice = payload.advice;
     if (!snapshot || !advice) return payload;
@@ -3955,11 +4378,69 @@ export const HEARTHSTONE_DESCRIBE = {
     {
       type: 'hearthstone.handoff',
       description: {
-        zh: '用户交接（handoff）结束时顺路搭车（piggyback）补齐当前对局的回合、双方血量护甲与水晶快照。',
-        en: 'Piggybacked match snapshot after user handoff ends, refreshing turn, health/armor and mana.',
+        zh: '用户交接（handoff）结束时顺路搭车（piggyback）补齐当前对局快照（传统对战含回合/双方血甲/水晶，酒馆战棋含回合/阶段/血甲/酒馆等级/金币）。',
+        en: 'Piggybacked match snapshot after user handoff ends, refreshing constructed (turn, health/armor, mana) or Battlegrounds (turn, phase, health/armor, tier, gold) state.',
       },
       trigger: 'piggyback' as const,
       tags: ['snapshot'] as const,
+    },
+    {
+      type: 'hearthstone.bg.hero_select',
+      description: {
+        zh: '酒馆战棋选英雄开始：候选英雄、可用种族池与全局规则。',
+        en: 'Battlegrounds hero selection started: hero choices, available minion types, and global rules.',
+      },
+      trigger: 'flush' as const,
+    },
+    {
+      type: 'hearthstone.bg.recruit',
+      description: {
+        zh: '酒馆战棋招募阶段实时快照：血甲、本数、金币、升本费、阵容、手牌、商店与赛季机制槽位。',
+        en: 'Battlegrounds recruit phase snapshot: health/armor, tier, gold, board, hand, shop, and season mechanics.',
+      },
+      trigger: 'debounce' as const,
+      tags: ['snapshot'] as const,
+    },
+    {
+      type: 'hearthstone.bg.mechanic_choice',
+      description: {
+        zh: '酒馆战棋触发三连发现或赛季机制多选一弹窗。',
+        en: 'Battlegrounds triple discover or season mechanic choice prompt.',
+      },
+      trigger: 'debounce' as const,
+      tags: ['snapshot'] as const,
+    },
+    {
+      type: 'hearthstone.bg.mechanic_milestone',
+      description: {
+        zh: '酒馆战棋个人赛季机制里程碑达成（任务完成或饰品装备）。',
+        en: 'Battlegrounds season mechanic milestone reached (quest completed or trinket equipped).',
+      },
+      trigger: 'piggyback' as const,
+    },
+    {
+      type: 'hearthstone.bg.combat',
+      description: {
+        zh: '酒馆战棋战斗阶段结算完成：胜平负、伤血与对手开战阵容快照。',
+        en: 'Battlegrounds combat round settled: outcome, damage, and opponent initial combat board.',
+      },
+      trigger: 'debounce' as const,
+    },
+    {
+      type: 'hearthstone.bg.end',
+      description: {
+        zh: '酒馆战棋对局结束：最终排名、回合数与最终阵容。',
+        en: 'Battlegrounds match finished: final placement, turns, and final board.',
+      },
+      trigger: 'flush' as const,
+    },
+    {
+      type: 'hearthstone.router.status',
+      description: {
+        zh: '模式路由与断线恢复状态同步：中途接入、断线重连、客户端重启、未支持模式或日志降级提示。',
+        en: 'Mode router & recovery status: mid-game attach, reconnect, client restart, unsupported mode, or degraded log notice.',
+      },
+      trigger: 'flush' as const,
     },
   ],
 };

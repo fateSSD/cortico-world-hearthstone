@@ -1,5 +1,22 @@
 # 更新日志
 
+## 2.0.0 — 2026-12-03（双模式合包：酒馆战棋实时陪打 + 三层瘦身卡库与声明式赛季映射）
+
+- **三层架构解耦与模式自动路由**（`src/mode-router.ts`、`src/constructed-engine.ts`、`src/log-source.ts`、`src/guardrails.ts`）：
+  - 共享只读 `Power.log` 日志底座（启用 `LogLevel=1 / FilePrinting=true / Verbose=true` 并支持 64MB 跨块反向定位 `CREATE_GAME`）→ `ModeRouter` → 隔离的 `ConstructedEngine` 与 `BattlegroundsEngine`，确保传统对战零回归。
+  - 自动锁定 `GT_BATTLEGROUNDS`（单人战棋）与传统对战（含 `GT_RANKED` / `GT_UNDERGROUND_ARENA` 最高 ~700 行开局延迟识别），遇到 `GT_BATTLEGROUNDS_DUO` 等未支持模式诚实暂停解析并提示。
+  - 新增中途接入静默冷回放（`MID_GAME_ATTACH`，只补 1 条恢复锚点 + 1 条最新快照）、进程内/客户端重启断线重连与缺口披露（`RECOVERED_PARTIAL`），同时阻止跨模式切换或同英雄重开第 1 回合误判重连及串历史。
+- **酒馆战棋 8 人单人实时陪打与赛季机制槽位**（`src/bg-engine.ts`、`src/bg-tags.ts`、`ENV_PROMPT.md`、`describe.json`）：
+  - 完整覆盖选英雄（全部候选与 5 种族）、招募阶段实时快照（血甲/本数/升本费/金币/商店/冻店/场面/手牌/下轮对手）、三连与机制多选一弹窗（`activeChoice`）、里程碑达成、开战前精准截帧对手阵容历史（`opponentHistory`，不被亡语衍生牌污染）、战后胜负伤害与最终排名结算。
+  - 新增 `hs_bg_get_board`、`hs_bg_get_opponent_history` 与双模式统一查卡工具 `hs_lookup_card`，并配备跨模式软护栏与 120 秒日志停写前缀告警。
+- **三层瘦身本地双模式卡库与声明式赛季映射**（`src/card-catalog.ts`、`tools/build-card-catalog.mjs`、`src/data/{meta.json,cards_bg.min.json,cards_constructed.min.json,bg_season_rules.json}`）：
+  - 内嵌包总计约 `2.2 MB`（战棋 `5041` 张 + 传统 `7630` 张，对应 `Build 258741` / `S12_TIMEWARPED_TRINKETS`），关联普金卡并清洗多状态中文词条重复拼接。
+  - 支持「内嵌包 < `{dataDir}/hearthstone-cards/cache/` < `{dataDir}/hearthstone-cards/mods/bg_season_override.json`」三层覆写、倒排别名检索（如「铜须」「瑞文」）与 `sha256` 原子热同步（可选配置 `cardCatalogMetaUrl`），赛季规则切换声明式驱动。
+- **扩展面板接通战棋状态并修复代打崩溃**（`src/panel.ts`、`src/world.ts`、`webui/panel.js`、`webui/panel.css`）：
+  - 切入战棋时清空上一局传统快照残影，面板切换显示英雄血甲/本数/金币/场面/下轮对手/种族与赛季机制，并支持战棋点「让她看这回合」问询；战棋下禁用「这局你来打」并修复 `panelSelfPlay` 的 `ReferenceError: host is not defined` 崩溃，抽取 `pushBgHandoffSnapshot` 供 `onHandoffEnded()` 共用。
+
+测试：`604` 项运行，`602` 通过，`2` 跳过，`0` 失败；真实双日志回放（`52 MB` / `103 MB`）`degraded=0`；`verify-world.mjs` `37/37` 通过。
+
 ## 1.0.7 — 2026-11-28（修复对手记牌器「搜卡组」HTTP 403 故障）
 
 - **切换公开构筑数据源并补全直连解压**（`src/deck-search.ts`、`test/deck-search.test.mjs`）：

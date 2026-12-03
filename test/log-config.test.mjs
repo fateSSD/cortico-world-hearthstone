@@ -148,14 +148,15 @@ test('原本没有 client.config —— 建一个，不留 half 文件', () => {
  * 用户看到的是「她一句话不说」。这组测试守的就是这个静默失败。
  */
 
-test('[Power] 段判据：LogLevel=1 与 FilePrinting=true 缺一不可', () => {
+test('[Power] 段判据：LogLevel=1、FilePrinting=true 与 Verbose=true 缺一不可', () => {
   assert.equal(powerLoggingState(''), 'incomplete', '空文件等于没开');
-  assert.equal(powerLoggingState('[Power]\r\nLogLevel=1\r\nFilePrinting=true\r\n'), 'ok');
-  assert.equal(powerLoggingState('[Power]\r\nLogLevel=0\r\nFilePrinting=true\r\n'), 'incomplete', 'LogLevel=0 只有错误行');
-  assert.equal(powerLoggingState('[Power]\r\nLogLevel=1\r\n'), 'incomplete', '不写文件等于没开');
-  assert.equal(powerLoggingState('[Power]\r\nLogLevel=1\r\nFilePrinting=false\r\n'), 'incomplete');
+  assert.equal(powerLoggingState('[Power]\r\nLogLevel=1\r\nFilePrinting=true\r\nVerbose=true\r\n'), 'ok');
+  assert.equal(powerLoggingState('[Power]\r\nLogLevel=1\r\nFilePrinting=true\r\n'), 'incomplete', '缺少 Verbose=true');
+  assert.equal(powerLoggingState('[Power]\r\nLogLevel=0\r\nFilePrinting=true\r\nVerbose=true\r\n'), 'incomplete', 'LogLevel=0 只有错误行');
+  assert.equal(powerLoggingState('[Power]\r\nLogLevel=1\r\nVerbose=true\r\n'), 'incomplete', '不写文件等于没开');
+  assert.equal(powerLoggingState('[Power]\r\nLogLevel=1\r\nFilePrinting=false\r\nVerbose=true\r\n'), 'incomplete');
   assert.equal(
-    powerLoggingState('[Log]\r\nLogLevel=1\r\nFilePrinting=true\r\n'), 'incomplete',
+    powerLoggingState('[Log]\r\nLogLevel=1\r\nFilePrinting=true\r\nVerbose=true\r\n'), 'incomplete',
     '别的段里的同名键不算数',
   );
 });
@@ -167,6 +168,7 @@ test('[Power] 段补全：只补这一段，别的字节不动', () => {
   assert.match(empty.text, /\[Power\]/);
   assert.match(empty.text, /LogLevel=1/);
   assert.match(empty.text, /FilePrinting=true/);
+  assert.match(empty.text, /Verbose=true/);
 
   // 2) 有别的段、没有 [Power] → 追加，原有内容原样
   const other = '[Config]\r\nLocale.American=enUS\r\n';
@@ -186,14 +188,15 @@ test('[Power] 段补全：只补这一段，别的字节不动', () => {
   assert.ok(printAt > powerAt && printAt < logAt, 'FilePrinting 插错段了');
 
   // 4) 值不对 → 改值，不能插成两个同名的键
-  const corrected = patchPowerLogging('[Power]\r\nLogLevel=0\r\nFilePrinting=false\r\n');
+  const corrected = patchPowerLogging('[Power]\r\nLogLevel=0\r\nFilePrinting=false\r\nVerbose=false\r\n');
   assert.equal(corrected.changed, true);
   assert.equal((corrected.text.match(/LogLevel=/g) ?? []).length, 1, '不要插成两个 LogLevel');
   assert.match(corrected.text, /LogLevel=1/);
   assert.match(corrected.text, /FilePrinting=true/);
+  assert.match(corrected.text, /Verbose=true/);
 
   // 5) 已经齐了 → 一个字都不写
-  const good = '[Power]\r\nLogLevel=1\r\nFilePrinting=true\r\n';
+  const good = '[Power]\r\nLogLevel=1\r\nFilePrinting=true\r\nVerbose=true\r\n';
   assert.deepEqual(patchPowerLogging(good), { text: good, changed: false });
 
   // 6) CRLF 要保住，不能顺手改成 LF

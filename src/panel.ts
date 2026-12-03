@@ -108,6 +108,28 @@ export interface PanelTrackerView {
   matchupBrief?: string;
 }
 
+export interface PanelBgView {
+  turn: number;
+  phase: 'HERO_SELECT' | 'RECRUIT' | 'COMBAT' | 'GAME_OVER';
+  phaseZh: string;
+  heroName: string;
+  hp: number;
+  armor: number;
+  tier: number;
+  goldCurrent: number;
+  goldMax: number;
+  upgradeCost: number;
+  isFrozen: boolean;
+  tribes: string[];
+  boardCount: number;
+  boardSummary: string;
+  handCount: number;
+  shopCount: number;
+  nextOpponent?: string;
+  mechanics: string[];
+  syncWarning?: string;
+}
+
 export interface PanelStatus {
   phase: PanelPhase;
   /** 一句话说清现在能不能看见对局。面板上没有别的地方放这句话。 */
@@ -117,6 +139,10 @@ export interface PanelStatus {
   ended: boolean;
   me: PanelMe | null;
   foe: PanelFoe | null;
+  /** 当前活跃游戏模式（用于面板切换战棋 / 传统 / 未支持渲染）。 */
+  gameMode?: 'constructed' | 'battlegrounds' | 'unsupported' | 'idle';
+  /** 酒馆战棋实时状态视图（仅 gameMode === 'battlegrounds' 时存在）。 */
+  bg?: PanelBgView;
   auto: {
     mode: 'normal' | 'quiet';
     speakTurns: boolean;
@@ -125,7 +151,7 @@ export interface PanelStatus {
   voice: 'mine' | 'his';
   hisReady: boolean;
   thoughts?: { at: string; text: string; where?: string }[];
-  /** 当前模式短标签（标准/狂野/地下竞技场等）。 */
+  /** 当前模式短标签（标准/狂野/地下竞技场/酒馆战棋等）。 */
   modeLabel?: string;
   /** 天梯段位与竞技场战绩进度。 */
   progress?: PanelProgressView;

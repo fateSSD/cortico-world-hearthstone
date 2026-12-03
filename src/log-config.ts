@@ -307,10 +307,11 @@ export function logConfigPath(platform: Platform = process.platform, home: strin
   return platformLogConfigPath(platform, home);
 }
 
-/** `[Power]` 段里这两项齐了，炉石才把对局写进文件。 */
+/** `[Power]` 段里这三项齐了，炉石才把完整对局（含 EntityChoices）写进文件。 */
 const POWER_WANT: ReadonlyArray<readonly [string, string]> = [
   ['LogLevel', '1'],
   ['FilePrinting', 'true'],
+  ['Verbose', 'true'],
 ];
 
 /** 读一遍配置，判断 `[Power]` 段够不够用。 */

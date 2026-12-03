@@ -1,0 +1,1572 @@
+/**
+ * 酒馆战棋子引擎（BattlegroundsEngine）—— 只读解析 Power.log 的 GameState. 事件流。
+ *
+ * 严格遵循纯只读与赛季机制抽象槽位原则：
+ * - 只读 GameState.DebugPrintPower / DebugPrintGame / DebugPrintEntityChoices / SendChoices；
+ * - 三类通用机制槽位（globalRules / personalSlots / activeChoice）承载畸变、饰品、任务、伙伴、时空扭曲等；
+ * - 战斗开战前精确截帧保存对手阵容至 opponentHistory，不受亡语/召唤物污染；
+ * - 所有事件正文均为客观观察事实，不带命令口吻，缺失词条明确标记 textMissing。
+ */
+import {
+  BACON_SUBSET_TO_TRIBE,
+  BG_KEYWORD_TAGS,
+  BG_MECHANIC_CARD_TYPES,
+  BOB_OR_PLACEHOLDER_HERO_RE,
+  CARDRACE_TO_ZH,
+  MECHANIC_CHOICE_SOURCE_RE,
+  TECH_UP_BUTTON_RE,
+  TRIPLE_CHOICE_SOURCE_RE,
+  bgRoundFromGameTurn,
+} from './bg-tags.ts';
+import {
+  getSeasonRules,
+  lookupCardById,
+  type BgChoiceSourceRuleSpec,
+  type BgPersonalSlotRuleSpec,
+} from './card-catalog.ts';
+import { GUARDRAIL_TEXT, renderBgStartAnchor } from './guardrails.ts';
+import { parseEntityRef } from './parser.ts';
+
+function lookupBgOrShared(cardId: string) {
+  return lookupCardById(cardId, 'battlegrounds');
+}
+
+export type BgPhase = 'HERO_SELECT' | 'RECRUIT' | 'COMBAT' | 'GAME_OVER';
+
+export interface BgMinion {
+  entityId: number;
+  cardId: string;
+  name: string;
+  position: number;
+  attack: number;
+  health: number;
+  tribe?: string;
+  keywords: string[];
+  isGolden: boolean;
+}
+
+export interface BgCardItem {
+  entityId: number;
+  cardId: string;
+  name: string;
+  cost?: number;
+  cardType: string;
+  textMissing?: boolean;
+}
+
+export interface BgSeasonMechanics {
+  globalRules: Array<{
+    cardId: string;
+    name: string;
+    summary: string;
+    textMissing?: boolean;
+  }>;
+  personalSlots: Array<{
+    slotId: string;
+    category: 'TRINKET' | 'QUEST' | 'QUEST_REWARD' | 'BUDDY' | 'OTHER';
+    cardId: string;
+    name: string;
+    statusText: string;
+    summary?: string;
+    textMissing?: boolean;
+  }>;
+  activeChoice: {
+    choiceId: string;
+    choiceType: 'TRIPLE_DISCOVER' | 'MECHANIC_CHOICE' | 'OTHER';
+    title: string;
+    options: Array<{
+      cardId: string;
+      name: string;
+      cost?: number;
+      summary: string;
+      textMissing?: boolean;
+    }>;
+  } | null;
+}
+
+export interface BgOpponentSnapshot {
+  heroName: string;
+  lastMetTurn: number;
+  tavernTier?: number;
+  health?: number;
+  board: BgMinion[];
+}
+
+export interface BgBoardState {
+  matchId: string;
+  turn: number;
+  phase: BgPhase;
+  availableTribes: string[];
+  hero: {
+    cardId: string;
+    name: string;
+    heroPowerName: string;
+    heroPowerCost: number;
+    health: number;
+    armor: number;
+  } | null;
+  tavern: {
+    tier: number;
+    goldCurrent: number;
+    goldMax: number;
+    upgradeCost: number;
+    isFrozen: boolean;
+  };
+  board: BgMinion[];
+  hand: BgCardItem[];
+  shop: BgCardItem[];
+  nextOpponent: {
+    heroName: string;
+    tavernTier?: number;
+    health?: number;
+    lastMetTurn?: number;
+  } | null;
+  seasonMechanics: BgSeasonMechanics;
+  opponentHistory: Record<string, BgOpponentSnapshot>;
+}
+
+export interface BgEngineEvent {
+  kind: 'hero_select' | 'recruit' | 'mechanic_choice' | 'mechanic_milestone' | 'combat' | 'end';
+  type:
+    | 'hearthstone.bg.hero_select'
+    | 'hearthstone.bg.recruit'
+    | 'hearthstone.bg.mechanic_choice'
+    | 'hearthstone.bg.mechanic_milestone'
+    | 'hearthstone.bg.combat'
+    | 'hearthstone.bg.end';
+  trigger: 'flush' | 'debounce' | 'piggyback';
+  senderKey: string;
+  deferred?: boolean;
+  text: string;
+  tags?: Array<'snapshot'>;
+}
+
+interface RawEntity {
+  id: number;
+  cardId: string;
+  name: string;
+  tags: Record<string, string>;
+}
+
+interface RawPlayer {
+  entityId: number;
+  playerId: number;
+  name: string;
+  isBob: boolean;
+  tags: Record<string, string>;
+}
+
+interface PendingChoice {
+  id: string;
+  playerName: string;
+  choiceType: string;
+  sourceCardId: string;
+  sourceName: string;
+  entityIds: number[];
+}
+
+const GS_POWER_RE = /^[A-Z] \d{2}:\d{2}:\d{2}\.\d+\s+GameState\.DebugPrintPower\(\) - ?(.*)$/;
+const GS_GAME_RE = /^[A-Z] \d{2}:\d{2}:\d{2}\.\d+\s+GameState\.DebugPrintGame\(\) - ?(.*)$/;
+const GS_CHOICES_RE = /^[A-Z] \d{2}:\d{2}:\d{2}\.\d+\s+GameState\.DebugPrintEntityChoices\(\) - ?(.*)$/;
+const GS_SEND_CHOICE_RE = /^[A-Z] \d{2}:\d{2}:\d{2}\.\d+\s+GameState\.(?:SendChoices|DebugPrintEntityChosen)\(\) - ?(.*)$/;
+
+const RE_GAME_ENTITY = /^GameEntity (?:Entity)?ID=(\d+)/;
+const RE_PLAYER_ENTITY = /^Player EntityID=(\d+) PlayerID=(\d+)(?:\s+GameAccountId=\[([^\]]*)\])?/;
+const RE_FULL_CREATE = /^FULL_ENTITY - Creating (?:ID=(\d+)|Entity=(\[[^\]]*\]|\S+))(?: CardID=(\S*))?/;
+const RE_FULL_UPDATE = /^FULL_ENTITY - Updating Entity=(\[[^\]]*\]|\S+)(?: CardID=(\S*))?/;
+const RE_SHOW = /^(?:SHOW_ENTITY|CHANGE_ENTITY) - Updating Entity=(\[[^\]]*\]|\S+)(?: CardID=(\S*))?/;
+const RE_TAG_CHANGE = /^TAG_CHANGE Entity=(\[[^\]]*\]|\S+) tag=(\w+) value=(.*)$/;
+const RE_TAG_LINE = /^tag=([A-Za-z0-9_]+) value=(.*)$/;
+const RE_BLOCK_START = /^BLOCK_START (.*)$/;
+
+function numTag(tags: Record<string, string>, key: string, fallback = 0): number {
+  const raw = tags[key];
+  if (raw === undefined) return fallback;
+  const n = Number(raw);
+  return Number.isFinite(n) ? n : fallback;
+}
+
+function splitLastTag(text: string): { name: string; value: string } | null {
+  const at = text.lastIndexOf(' tag=');
+  if (at < 0) return null;
+  const m = /^tag=(\w+) value=([\s\S]*)$/.exec(text.slice(at + 1));
+  return m ? { name: m[1], value: m[2].trim() } : null;
+}
+
+function takeRefValue(text: string, key: string): string | null {
+  const at = text.indexOf(`${key}=`);
+  if (at < 0) return null;
+  const i = at + key.length + 1;
+  if (text[i] === '[') {
+    let depth = 0;
+    for (let j = i; j < text.length; j += 1) {
+      if (text[j] === '[') depth += 1;
+      else if (text[j] === ']') {
+        depth -= 1;
+        if (depth === 0) return text.slice(i, j + 1);
+      }
+    }
+    return text.slice(i);
+  }
+  const m = /^\S+/.exec(text.slice(i));
+  return m ? m[0] : null;
+}
+
+const PHASE_ZH: Record<BgPhase, string> = {
+  HERO_SELECT: '选英雄',
+  RECRUIT: '招募阶段',
+  COMBAT: '战斗阶段',
+  GAME_OVER: '已结束',
+};
+
+export function bgPhaseNameZh(phase: BgPhase): string {
+  return PHASE_ZH[phase];
+}
+
+export class BattlegroundsEngine {
+  private matchId = '';
+  private gameEntityId = 1;
+  private gameTags: Record<string, string> = {};
+  private entities = new Map<number, RawEntity>();
+  private playersById = new Map<number, RawPlayer>();
+  private playerIdByName = new Map<string, number>();
+  private localPlayerId: number | null = null;
+  private bobPlayerId: number | null = null;
+  private localPlayerName = '';
+  private curTarget: { kind: 'game' | 'player' | 'entity'; id: number } | null = null;
+  private curChoice: PendingChoice | null = null;
+
+  private phase: BgPhase = 'HERO_SELECT';
+  private roundTurn = 0;
+  private heroSelectOptions: number[] = [];
+  private activeChoice: PendingChoice | null = null;
+  private globalRulesCache: BgSeasonMechanics['globalRules'] = [];
+  private observedTribes = new Set<string>();
+  private opponentHistory: Record<string, BgOpponentSnapshot> = {};
+
+  private currentCombatOppEntityId: number | null = null;
+  private currentCombatOppName = '';
+  private currentCombatOppTier: number | undefined;
+  private currentCombatOppHealth: number | undefined;
+  private combatCapturedThisRound = false;
+  private hpBeforeCombat = 0;
+
+  private announcedHeroSelect = false;
+  private announcedRecruitRounds = new Set<number>();
+  private announcedChoices = new Set<string>();
+  private announcedMilestones = new Set<string>();
+  private announcedCombatRounds = new Set<number>();
+  private announcedEnd = false;
+  private pendingEvents: BgEngineEvent[] = [];
+
+  private gameComplete = false;
+  private localPlayResult: 'WON' | 'LOST' | 'TIED' | null = null;
+  private lastKnownPlace: number | null = null;
+  private skippedHeroSelect = false;
+  private seenInitialChoice = false;
+  private heroLocked = false;
+  private initialSyncFinished = false;
+
+  reset(matchId = `bg-${Date.now().toString(36)}`): void {
+    this.matchId = matchId;
+    this.gameEntityId = 1;
+    this.gameTags = {};
+    this.entities.clear();
+    this.playersById.clear();
+    this.playerIdByName.clear();
+    this.localPlayerId = null;
+    this.bobPlayerId = null;
+    this.localPlayerName = '';
+    this.curTarget = null;
+    this.curChoice = null;
+    this.phase = 'HERO_SELECT';
+    this.roundTurn = 0;
+    this.heroSelectOptions = [];
+    this.activeChoice = null;
+    this.globalRulesCache = [];
+    this.observedTribes.clear();
+    this.opponentHistory = {};
+    this.currentCombatOppEntityId = null;
+    this.currentCombatOppName = '';
+    this.currentCombatOppTier = undefined;
+    this.currentCombatOppHealth = undefined;
+    this.combatCapturedThisRound = false;
+    this.hpBeforeCombat = 0;
+    this.announcedHeroSelect = false;
+    this.announcedRecruitRounds.clear();
+    this.announcedChoices.clear();
+    this.announcedMilestones.clear();
+    this.announcedCombatRounds.clear();
+    this.announcedEnd = false;
+    this.pendingEvents = [];
+    this.gameComplete = false;
+    this.localPlayResult = null;
+    this.lastKnownPlace = null;
+    this.skippedHeroSelect = false;
+    this.seenInitialChoice = false;
+    this.heroLocked = false;
+    this.initialSyncFinished = false;
+  }
+
+  /**
+   * 进程内重连时只清空实时场面实体与弹窗，保留 matchId / 已发里程碑标记 / 可用种族，避免历史刷屏与幽灵随从。
+   */
+  resetForReconnect(matchId?: string): void {
+    if (matchId) this.matchId = matchId;
+    const savedHistory = this.exportOpponentHistory();
+    const savedTribes = new Set(this.observedTribes);
+    const savedMilestones = new Set(this.announcedMilestones);
+    const savedHeroSelect = this.announcedHeroSelect;
+    const savedRecruitRounds = new Set(this.announcedRecruitRounds);
+    const savedCombatRounds = new Set(this.announcedCombatRounds);
+    this.reset(this.matchId || `bg-${Date.now().toString(36)}`);
+    this.opponentHistory = savedHistory;
+    this.observedTribes = savedTribes;
+    this.announcedMilestones = savedMilestones;
+    this.announcedHeroSelect = savedHeroSelect;
+    this.announcedRecruitRounds = savedRecruitRounds;
+    this.announcedCombatRounds = savedCombatRounds;
+  }
+
+  exportOpponentHistory(): Record<string, BgOpponentSnapshot> {
+    return structuredClone(this.opponentHistory);
+  }
+
+  restoreOpponentHistory(history: Record<string, BgOpponentSnapshot>): void {
+    this.opponentHistory = structuredClone(history);
+  }
+
+  getMatchId(): string {
+    return this.matchId;
+  }
+
+  getPhase(): BgPhase {
+    return this.phase;
+  }
+
+  getTurn(): number {
+    return this.roundTurn;
+  }
+
+  isEnded(): boolean {
+    return this.gameComplete || this.localPlayResult !== null;
+  }
+
+  hasSkippedHeroSelectOnAttach(): boolean {
+    return this.skippedHeroSelect;
+  }
+
+  hasSeenHeroSelect(): boolean {
+    return this.seenInitialChoice;
+  }
+
+  isInitialSyncSettled(): boolean {
+    return this.initialSyncFinished;
+  }
+
+  getMatchFingerprint(): string | null {
+    const snap = this.snapshot();
+    const heroId = snap.hero?.cardId;
+    if (!heroId || BOB_OR_PLACEHOLDER_HERO_RE.test(heroId)) return null;
+    return `battlegrounds:${heroId}:${this.localPlayerName || String(this.localPlayerId ?? '')}`;
+  }
+
+  /** 将当前未完成的里程碑全部静默标记（重连吞吐结束时调用，防旧任务/饰品误报）。 */
+  suppressExistingMilestones(): void {
+    const state = this.snapshot();
+    for (const slot of state.seasonMechanics.personalSlots) {
+      if (this.isMilestoneReached(slot)) {
+        this.announcedMilestones.add(`${slot.slotId}:${slot.cardId}`);
+      }
+    }
+    this.announcedHeroSelect = true;
+    if (this.roundTurn > 0) this.announcedRecruitRounds.add(this.roundTurn);
+  }
+
+  feed(lines: readonly string[]): BgEngineEvent[] {
+    for (const line of lines) {
+      this.feedLine(line);
+    }
+    return this.drainEvents();
+  }
+
+  flushChoices(): BgEngineEvent[] {
+    if (this.curChoice && this.curChoice.entityIds.length > 0) {
+      this.flushPendingChoice();
+    } else {
+      this.curChoice = null;
+    }
+    return this.drainEvents();
+  }
+
+  drainEvents(): BgEngineEvent[] {
+    const events = coalesceBgDeferredEvents(this.pendingEvents);
+    this.pendingEvents = [];
+    return events;
+  }
+
+  private feedLine(raw: string): void {
+    const mChoice = GS_CHOICES_RE.exec(raw);
+    if (mChoice) {
+      this.handleChoiceLine(mChoice[1].trim());
+      return;
+    }
+
+    if (this.curChoice) {
+      this.flushPendingChoice();
+    }
+
+    const mGame = GS_GAME_RE.exec(raw);
+    if (mGame) {
+      this.handleGameHeaderLine(mGame[1].trim());
+      return;
+    }
+
+    const mSend = GS_SEND_CHOICE_RE.exec(raw);
+    if (mSend) {
+      if (this.activeChoice && /ChosenEntities|SendChoices/.test(raw)) {
+        this.activeChoice = null;
+      }
+      return;
+    }
+
+    const mPower = GS_POWER_RE.exec(raw);
+    if (!mPower) return;
+    this.handlePowerLine(mPower[1].trim());
+  }
+
+  private handleGameHeaderLine(body: string): void {
+    const mPlayer = /^PlayerID=(\d+),\s*PlayerName=(.+)$/.exec(body);
+    if (!mPlayer) return;
+    const pid = Number(mPlayer[1]);
+    const name = mPlayer[2].trim();
+    this.playerIdByName.set(name, pid);
+    const existing = this.playersById.get(pid);
+    if (existing) {
+      existing.name = name;
+    }
+  }
+
+  private handleChoiceLine(body: string): void {
+    const mHead = /^id=(\d+)\s+Player=(.+?)\s+TaskList=\d+\s+ChoiceType=(\S+)/.exec(body);
+    if (mHead) {
+      if (this.curChoice) {
+        this.flushPendingChoice();
+      }
+      const id = mHead[1];
+      const playerName = mHead[2].trim();
+      const choiceType = mHead[3];
+      this.curChoice = { id, playerName, choiceType, sourceCardId: '', sourceName: '', entityIds: [] };
+      const pid = this.playerIdByName.get(playerName);
+      if (pid !== undefined && !this.playersById.get(pid)?.isBob) {
+        this.localPlayerId = pid;
+        this.localPlayerName = playerName;
+      }
+      return;
+    }
+    if (!this.curChoice) return;
+
+    if (body.startsWith('Source=')) {
+      const ref = parseEntityRef(body.slice('Source='.length));
+      if (ref) {
+        const ent = ref.id ? this.entities.get(ref.id) : undefined;
+        this.curChoice.sourceCardId = ref.cardId || ent?.cardId || '';
+        this.curChoice.sourceName = ref.name || ent?.name || '';
+      }
+      return;
+    }
+
+    const mEnt = /^Entities\[\d+\]=(\[[^\]]*\]|\S+)/.exec(body);
+    if (mEnt) {
+      const ref = parseEntityRef(mEnt[1]);
+      if (ref?.id) {
+        this.ensureEntity(ref.id, ref.cardId ?? '', ref.name ?? '');
+        this.curChoice.entityIds.push(ref.id);
+      }
+      return;
+    }
+
+    if (/^CountMax=|^CountMin=/.test(body)) return;
+    this.flushPendingChoice();
+  }
+
+  private flushPendingChoice(): void {
+    const ch = this.curChoice;
+    this.curChoice = null;
+    if (!ch || ch.entityIds.length === 0) return;
+    if (ch.choiceType === 'MULLIGAN') {
+      this.seenInitialChoice = true;
+      this.heroSelectOptions = [...ch.entityIds];
+      this.phase = 'HERO_SELECT';
+      if (!this.announcedHeroSelect && this.heroSelectOptions.length >= 2) {
+        this.announcedHeroSelect = true;
+        const heroNames = this.heroSelectOptions.map((id) => this.resolveEntityName(id) || '未知英雄');
+        const state = this.snapshot();
+        this.pendingEvents.push({
+          kind: 'hero_select',
+          type: 'hearthstone.bg.hero_select',
+          trigger: 'flush',
+          senderKey: `hs_bg:${this.matchId}:hero_select`,
+          text: renderBgStartAnchor({
+            heroes: heroNames,
+            tribes: state.availableTribes,
+            globalRulesText: formatGlobalRulesBrief(state.seasonMechanics.globalRules),
+          }),
+        });
+      }
+      return;
+    }
+
+    if (ch.choiceType === 'GENERAL') {
+      this.activeChoice = { ...ch, entityIds: [...ch.entityIds] };
+      if (!this.announcedChoices.has(ch.id)) {
+        this.announcedChoices.add(ch.id);
+        const state = this.snapshot();
+        if (state.seasonMechanics.activeChoice) {
+          this.pushCoalescedEvent({
+            kind: 'mechanic_choice',
+            type: 'hearthstone.bg.mechanic_choice',
+            trigger: 'debounce',
+            senderKey: `hs_bg:${this.matchId}:mechanic_choice:t${Math.max(1, this.roundTurn)}`,
+            deferred: true,
+            tags: ['snapshot'],
+            text: renderBgChoiceEvent(state),
+          });
+        }
+      }
+    }
+  }
+
+  private handlePowerLine(body: string): void {
+    if (body === 'CREATE_GAME') {
+      if (!this.matchId) this.matchId = `bg-${Date.now().toString(36)}`;
+      this.curTarget = null;
+      return;
+    }
+
+    const mGe = RE_GAME_ENTITY.exec(body);
+    if (mGe) {
+      this.gameEntityId = Number(mGe[1]);
+      this.curTarget = { kind: 'game', id: this.gameEntityId };
+      return;
+    }
+
+    const mPe = RE_PLAYER_ENTITY.exec(body);
+    if (mPe) {
+      const entityId = Number(mPe[1]);
+      const playerId = Number(mPe[2]);
+      const acct = mPe[3] ?? '';
+      const isBob = /hi=0\s+lo=0/.test(acct);
+      const existing = this.playersById.get(playerId);
+      const name = existing?.name ?? '';
+      const player: RawPlayer = {
+        entityId,
+        playerId,
+        name: name || (isBob ? '鲍勃' : ''),
+        isBob,
+        tags: existing?.tags ?? {},
+      };
+      this.playersById.set(playerId, player);
+      if (isBob) this.bobPlayerId = playerId;
+      else if (this.localPlayerId === null) {
+        this.localPlayerId = playerId;
+        if (player.name) this.localPlayerName = player.name;
+      }
+      this.curTarget = { kind: 'player', id: playerId };
+      return;
+    }
+
+    const mFullCreate = RE_FULL_CREATE.exec(body);
+    if (mFullCreate) {
+      const ref = mFullCreate[2] ? parseEntityRef(mFullCreate[2]) : null;
+      const id = mFullCreate[1] ? Number(mFullCreate[1]) : (ref?.id ?? 0);
+      if (id > 0) {
+        const ent = this.ensureEntity(id, mFullCreate[3] || ref?.cardId || '', ref?.name || '');
+        this.curTarget = { kind: 'entity', id: ent.id };
+      }
+      return;
+    }
+
+    const mFullUpd = RE_FULL_UPDATE.exec(body);
+    if (mFullUpd) {
+      const ref = parseEntityRef(mFullUpd[1]);
+      if (ref?.id) {
+        const ent = this.ensureEntity(ref.id, mFullUpd[2] || ref.cardId || '', ref.name || '');
+        this.curTarget = { kind: 'entity', id: ent.id };
+      }
+      return;
+    }
+
+    const mShow = RE_SHOW.exec(body);
+    if (mShow) {
+      const ref = parseEntityRef(mShow[1]);
+      if (ref?.id) {
+        const ent = this.ensureEntity(ref.id, mShow[2] || ref.cardId || '', ref.name || '');
+        this.curTarget = { kind: 'entity', id: ent.id };
+      }
+      return;
+    }
+
+    const mTagLine = RE_TAG_LINE.exec(body);
+    if (mTagLine && this.curTarget) {
+      this.applyTag(this.curTarget, mTagLine[1], mTagLine[2].trim());
+      return;
+    }
+
+    if (RE_BLOCK_START.test(body)) {
+      this.curTarget = null;
+      if (/BlockType=ATTACK/.test(body) && this.phase === 'COMBAT' && !this.combatCapturedThisRound) {
+        this.captureCombatOpponentBoard();
+      }
+      if (/BlockType=PLAY|BlockType=POWER/.test(body)) {
+        this.initialSyncFinished = true;
+      }
+      return;
+    }
+
+    if (body.startsWith('BLOCK_END')) {
+      this.curTarget = null;
+      this.checkHeroLockedAndInitialSync();
+      return;
+    }
+
+    const mTc = RE_TAG_CHANGE.exec(body);
+    if (mTc) {
+      this.curTarget = null;
+      const rawRef = mTc[1];
+      const tag = mTc[2];
+      const val = mTc[3].trim();
+      const ref = parseEntityRef(rawRef);
+      if (rawRef === 'GameEntity' || ref?.id === this.gameEntityId) {
+        this.applyGameTag(tag, val);
+        return;
+      }
+      if (ref?.id) {
+        const p = [...this.playersById.values()].find((x) => x.entityId === ref.id);
+        if (p) {
+          this.applyPlayerTag(p, tag, val);
+        } else {
+          const ent = this.ensureEntity(ref.id, ref.cardId ?? '', ref.name ?? '');
+          this.applyEntityTag(ent, tag, val);
+        }
+        return;
+      }
+      // 玩家名形式：Entity=玩家名
+      const pid = this.playerIdByName.get(rawRef);
+      if (pid !== undefined) {
+        const p = this.playersById.get(pid);
+        if (p) this.applyPlayerTag(p, tag, val);
+      } else if (!rawRef.startsWith('[') && !/^\d+$/.test(rawRef)) {
+        // 可能是还没在 Header 映射但已在 Player 实体出现过的本地玩家名
+        const local = this.getLocalPlayer();
+        if (local && !local.isBob && (!local.name || local.name === rawRef)) {
+          local.name = rawRef;
+          this.localPlayerName = rawRef;
+          this.playerIdByName.set(rawRef, local.playerId);
+          this.applyPlayerTag(local, tag, val);
+        }
+      }
+      return;
+    }
+
+    // 处理未命中 RE_TAG_CHANGE 的带实体行兜底
+    const fallbackTag = splitLastTag(body);
+    const entRaw = takeRefValue(body, 'Entity');
+    if (fallbackTag && entRaw) {
+      const ref = parseEntityRef(entRaw);
+      if (ref?.id) {
+        const ent = this.ensureEntity(ref.id, ref.cardId ?? '', ref.name ?? '');
+        this.applyEntityTag(ent, fallbackTag.name, fallbackTag.value);
+      }
+    }
+  }
+
+  private ensureEntity(id: number, cardId = '', name = ''): RawEntity {
+    let ent = this.entities.get(id);
+    if (!ent) {
+      ent = { id, cardId, name, tags: {} };
+      this.entities.set(id, ent);
+    } else {
+      const cardChanged = Boolean(cardId && ent.cardId && ent.cardId !== cardId);
+      if (cardChanged) {
+        // CHANGE_ENTITY 等变身场景下，旧行仍携 entityName=旧名，换 CardID 时清空旧名以便重新查表
+        ent.cardId = cardId;
+        ent.name = '';
+      } else if (cardId && !ent.cardId) {
+        ent.cardId = cardId;
+      }
+      if (!cardChanged && name && !ent.name) {
+        ent.name = name;
+      }
+    }
+    return ent;
+  }
+
+  private applyTargetTag(target: { kind: 'game' | 'player' | 'entity'; id: number }, tag: string, val: string): void {
+    if (target.kind === 'game') this.applyGameTag(tag, val);
+    else if (target.kind === 'player') {
+      const p = this.playersById.get(target.id);
+      if (p) this.applyPlayerTag(p, tag, val);
+    } else {
+      const e = this.entities.get(target.id);
+      if (e) this.applyEntityTag(e, tag, val);
+    }
+  }
+
+  private applyTag(target: { kind: 'game' | 'player' | 'entity'; id: number }, tag: string, val: string): void {
+    this.applyTargetTag(target, tag, val);
+  }
+
+  private applyGameTag(tag: string, val: string): void {
+    const prev = this.gameTags[tag];
+    this.gameTags[tag] = val;
+
+    if (tag === 'TURN') {
+      const gt = Number(val);
+      const nextRound = bgRoundFromGameTurn(gt);
+      if (nextRound > 0 && nextRound !== this.roundTurn) {
+        this.roundTurn = nextRound;
+        if (nextRound > 1 && !this.seenInitialChoice && !this.heroLocked) {
+          this.skippedHeroSelect = true;
+        }
+      }
+      return;
+    }
+
+    if (tag === 'BOARD_VISUAL_STATE') {
+      if (val === '2' && prev !== '2') {
+        // 进入战斗阶段
+        this.phase = 'COMBAT';
+        this.activeChoice = null;
+        this.combatCapturedThisRound = false;
+        this.currentCombatOppEntityId = null;
+        this.currentCombatOppName = '';
+        this.currentCombatOppTier = undefined;
+        this.currentCombatOppHealth = undefined;
+        const hero = this.getLocalHeroEntity();
+        this.hpBeforeCombat = hero ? this.entityTotalHp(hero) : 0;
+        this.refreshNextOpponentFallbackForCombat();
+      } else if (val === '1' && prev === '2') {
+        // 战斗结束切回招募阶段
+        this.settleCombatRound();
+        this.phase = 'RECRUIT';
+        this.emitRecruitEvent('debounce');
+      } else if (val === '1' && this.phase === 'HERO_SELECT' && this.roundTurn >= 1) {
+        this.phase = 'RECRUIT';
+        this.emitRecruitEvent('debounce');
+      }
+      return;
+    }
+
+    if (tag === 'STEP') {
+      if (val === 'MAIN_START' && this.phase === 'COMBAT' && !this.combatCapturedThisRound) {
+        this.captureCombatOpponentBoard();
+      }
+      if (val === 'MAIN_ACTION' && this.phase === 'RECRUIT') {
+        this.initialSyncFinished = true;
+        this.emitRecruitEvent(this.announcedRecruitRounds.has(this.roundTurn) ? 'piggyback' : 'debounce');
+      }
+      if (val === 'MAIN_ACTION' && this.phase === 'HERO_SELECT' && this.roundTurn >= 1) {
+        this.phase = 'RECRUIT';
+        this.initialSyncFinished = true;
+        this.emitRecruitEvent('debounce');
+      }
+      if (val === 'FINAL_GAMEOVER') {
+        this.finalizeGameOver();
+      }
+      return;
+    }
+
+    if (tag === 'STATE' && val === 'COMPLETE') {
+      this.gameComplete = true;
+      this.finalizeGameOver();
+    }
+  }
+
+  private applyPlayerTag(player: RawPlayer, tag: string, val: string): void {
+    player.tags[tag] = val;
+    if (!player.isBob) {
+      if (this.localPlayerId === null) this.localPlayerId = player.playerId;
+      if (player.name && !this.localPlayerName) this.localPlayerName = player.name;
+    }
+
+    if (!player.isBob && tag === 'HERO_ENTITY') {
+      const heroId = Number(val);
+      const ent = this.entities.get(heroId);
+      if (ent && ent.cardId && !BOB_OR_PLACEHOLDER_HERO_RE.test(ent.cardId)) {
+        this.heroLocked = true;
+        if (this.phase === 'HERO_SELECT' && this.roundTurn >= 1) {
+          this.phase = 'RECRUIT';
+        }
+      }
+    }
+
+    if (player.isBob && tag === 'HERO_ENTITY' && this.phase === 'COMBAT') {
+      const heroEnt = this.entities.get(Number(val));
+      if (heroEnt && !BOB_OR_PLACEHOLDER_HERO_RE.test(heroEnt.cardId)) {
+        this.recordCombatOpponentHero(heroEnt);
+      }
+    }
+
+    if (!player.isBob && (tag === 'RESOURCES' || tag === 'RESOURCES_USED' || tag === 'TEMP_RESOURCES' || tag === 'PLAYER_TECH_LEVEL')) {
+      if (this.phase === 'RECRUIT' && this.roundTurn >= 1 && this.gameTags.STEP === 'MAIN_ACTION') {
+        this.emitRecruitEvent('piggyback');
+      }
+    }
+
+    if (!player.isBob && tag === 'PLAYSTATE' && (val === 'LOST' || val === 'WON' || val === 'TIED')) {
+      this.localPlayResult = val;
+      this.finalizeGameOver();
+    }
+  }
+
+  private applyEntityTag(ent: RawEntity, tag: string, val: string): void {
+    const prevZone = ent.tags.ZONE;
+    const prevCompleted = ent.tags.QUEST_COMPLETED;
+    ent.tags[tag] = val;
+
+    const subsetTribe = val === '1' ? BACON_SUBSET_TO_TRIBE[tag] : undefined;
+    if (
+      subsetTribe
+      && this.observedTribes.size < 5
+      && ent.tags.CARDRACE !== 'ALL'
+      && ent.tags.BACON_TIMEWARPED !== '1'
+      && (ent.tags.CARDTYPE === 'HERO' || ent.tags.CARDTYPE === 'MINION' || !ent.tags.CARDTYPE)
+    ) {
+      this.observedTribes.add(subsetTribe);
+    }
+
+    if (tag === 'PLAYER_LEADERBOARD_PLACE') {
+      const localHero = this.getLocalHeroEntity();
+      if (localHero && localHero.id === ent.id) {
+        const place = Number(val);
+        if (Number.isFinite(place) && place > 0) this.lastKnownPlace = place;
+      }
+    }
+
+    if (tag === 'BACON_COMBAT_PHASE_HERO' && val === '1' && this.phase === 'COMBAT') {
+      if (!BOB_OR_PLACEHOLDER_HERO_RE.test(ent.cardId)) {
+        this.recordCombatOpponentHero(ent);
+      }
+    }
+
+    // 招募期商店冻结 / 随从买卖变动触发同回合 piggyback 覆盖
+    if (this.phase === 'RECRUIT' && this.roundTurn >= 1 && this.gameTags.STEP === 'MAIN_ACTION') {
+      const isBoardOrHandOrShop = ent.tags.ZONE === 'PLAY' || ent.tags.ZONE === 'HAND' || prevZone === 'PLAY' || prevZone === 'HAND';
+      if (isBoardOrHandOrShop && (tag === 'ZONE' || tag === 'ZONE_POSITION' || tag === 'FROZEN')) {
+        this.emitRecruitEvent('piggyback');
+      }
+    }
+
+    // 机制里程碑（由 bg_season_rules.json 声明式驱动）
+    const matchedRule = this.matchPersonalSlotRule(ent);
+    if (matchedRule) {
+      const doneTag = matchedRule.doneTag;
+      const becameDoneByTag = Boolean(doneTag && tag === doneTag && val === '1' && prevCompleted !== '1');
+      const becameDoneByZone = Boolean(matchedRule.milestoneOnZone && tag === 'ZONE' && val === matchedRule.milestoneOnZone && prevZone !== matchedRule.milestoneOnZone);
+      if (becameDoneByTag || becameDoneByZone) {
+        this.maybeEmitMilestone(ent);
+      }
+    }
+  }
+
+  private checkHeroLockedAndInitialSync(): void {
+    const local = this.getLocalPlayer();
+    if (local) {
+      const heroId = numTag(local.tags, 'HERO_ENTITY', 0);
+      const hero = heroId ? this.entities.get(heroId) : undefined;
+      if (hero && hero.cardId && !BOB_OR_PLACEHOLDER_HERO_RE.test(hero.cardId)) {
+        this.heroLocked = true;
+      }
+    }
+  }
+
+  private getLocalPlayer(): RawPlayer | undefined {
+    if (this.localPlayerId !== null) return this.playersById.get(this.localPlayerId);
+    for (const p of this.playersById.values()) {
+      if (!p.isBob) return p;
+    }
+    return undefined;
+  }
+
+  private getBobPlayer(): RawPlayer | undefined {
+    if (this.bobPlayerId !== null) return this.playersById.get(this.bobPlayerId);
+    for (const p of this.playersById.values()) {
+      if (p.isBob) return p;
+    }
+    return undefined;
+  }
+
+  private getLocalHeroEntity(): RawEntity | null {
+    const local = this.getLocalPlayer();
+    if (!local) return null;
+    const heroId = numTag(local.tags, 'HERO_ENTITY', 0);
+    if (heroId > 0) {
+      const byTag = this.entities.get(heroId);
+      if (byTag && !BOB_OR_PLACEHOLDER_HERO_RE.test(byTag.cardId)) return byTag;
+    }
+    const localPid = String(local.playerId);
+    for (const e of this.entities.values()) {
+      if (
+        e.tags.CONTROLLER === localPid
+        && e.tags.ZONE === 'PLAY'
+        && e.tags.CARDTYPE === 'HERO'
+        && e.cardId
+        && !BOB_OR_PLACEHOLDER_HERO_RE.test(e.cardId)
+      ) {
+        return e;
+      }
+    }
+    return null;
+  }
+
+  private resolveEntityName(id: number): string {
+    const ent = this.entities.get(id);
+    if (!ent) return '';
+    if (ent.name) return ent.name;
+    if (ent.cardId) return lookupBgOrShared(ent.cardId)?.name ?? '';
+    return '';
+  }
+
+  private entityTotalHp(ent: RawEntity): number {
+    const hp = Math.max(0, numTag(ent.tags, 'HEALTH', 0) - numTag(ent.tags, 'DAMAGE', 0));
+    const armor = Math.max(0, numTag(ent.tags, 'ARMOR', 0));
+    return hp + armor;
+  }
+
+  private refreshNextOpponentFallbackForCombat(): void {
+    const local = this.getLocalPlayer();
+    const localHero = this.getLocalHeroEntity();
+    const nextPid = numTag(local?.tags ?? {}, 'NEXT_OPPONENT_PLAYER_ID', 0)
+      || numTag(localHero?.tags ?? {}, 'NEXT_OPPONENT_PLAYER_ID', 0);
+    if (nextPid > 0) {
+      const oppHero = this.findLobbyHeroByPlayerId(nextPid);
+      if (oppHero) {
+        this.currentCombatOppEntityId = oppHero.id;
+        this.currentCombatOppName = this.resolveEntityName(oppHero.id) || oppHero.cardId;
+        this.currentCombatOppTier = numTag(oppHero.tags, 'PLAYER_TECH_LEVEL', 0) || undefined;
+        this.currentCombatOppHealth = this.entityTotalHp(oppHero);
+      }
+    }
+  }
+
+  private recordCombatOpponentHero(heroEnt: RawEntity): void {
+    const pId = numTag(heroEnt.tags, 'PLAYER_ID', 0);
+    const lobbyHero = pId > 0 ? this.findLobbyHeroByPlayerId(pId) : undefined;
+    const resolved = this.resolveEntityName(heroEnt.id)
+      || (lobbyHero ? this.resolveEntityName(lobbyHero.id) : '')
+      || heroEnt.cardId
+      || '未知对手';
+    const isNewOppEntity = this.currentCombatOppEntityId !== heroEnt.id;
+    if (isNewOppEntity) {
+      this.currentCombatOppEntityId = heroEnt.id;
+      const combatHp = this.entityTotalHp(heroEnt);
+      const lobbyHp = lobbyHero ? this.entityTotalHp(lobbyHero) : 0;
+      this.currentCombatOppHealth = combatHp || lobbyHp || this.currentCombatOppHealth;
+    }
+    this.currentCombatOppName = resolved;
+    this.currentCombatOppTier = numTag(heroEnt.tags, 'PLAYER_TECH_LEVEL', 0)
+      || (lobbyHero ? numTag(lobbyHero.tags, 'PLAYER_TECH_LEVEL', 0) : 0)
+      || this.currentCombatOppTier
+      || undefined;
+  }
+
+  private findLobbyHeroByPlayerId(lobbyPlayerId: number): RawEntity | undefined {
+    const want = String(lobbyPlayerId);
+    for (const e of this.entities.values()) {
+      if (e.tags.CARDTYPE === 'HERO' && e.tags.PLAYER_ID === want && !BOB_OR_PLACEHOLDER_HERO_RE.test(e.cardId)) {
+        return e;
+      }
+    }
+    return undefined;
+  }
+
+  private buildMinionList(controllerPid: string): BgMinion[] {
+    const list: BgMinion[] = [];
+    for (const e of this.entities.values()) {
+      if (e.tags.CONTROLLER !== controllerPid) continue;
+      if (e.tags.ZONE !== 'PLAY') continue;
+      if (e.tags.CARDTYPE !== 'MINION') continue;
+      const catalog = e.cardId ? lookupBgOrShared(e.cardId) : null;
+      const name = e.name || catalog?.name || '未知随从';
+      const keywords: string[] = [];
+      for (const [tag, zh] of BG_KEYWORD_TAGS) {
+        if (numTag(e.tags, tag, 0) > 0) keywords.push(zh);
+      }
+      const rawRace = e.tags.CARDRACE ?? '';
+      const tribe = (rawRace && CARDRACE_TO_ZH[rawRace]) || catalog?.tribe || undefined;
+      list.push({
+        entityId: e.id,
+        cardId: e.cardId,
+        name,
+        position: numTag(e.tags, 'ZONE_POSITION', 0),
+        attack: numTag(e.tags, 'ATK', 0),
+        health: Math.max(0, numTag(e.tags, 'HEALTH', 0) - numTag(e.tags, 'DAMAGE', 0)),
+        tribe,
+        keywords,
+        isGolden: numTag(e.tags, 'PREMIUM', 0) > 0,
+      });
+    }
+    list.sort((a, b) => a.position - b.position || a.entityId - b.entityId);
+    return list;
+  }
+
+  /** 在战斗第一个攻击与亡语前截帧记录对手阵容。 */
+  private captureCombatOpponentBoard(): void {
+    const bob = this.getBobPlayer();
+    if (!bob) return;
+    const oppBoard = this.buildMinionList(String(bob.playerId));
+    if (!this.currentCombatOppName) {
+      // 尝试从 PLAY 区寻找非鲍勃战斗英雄
+      for (const e of this.entities.values()) {
+        if (e.tags.CONTROLLER === String(bob.playerId) && e.tags.ZONE === 'PLAY' && e.tags.CARDTYPE === 'HERO' && !BOB_OR_PLACEHOLDER_HERO_RE.test(e.cardId)) {
+          this.recordCombatOpponentHero(e);
+          break;
+        }
+      }
+    }
+    if (!this.currentCombatOppName || oppBoard.length === 0) return;
+    this.combatCapturedThisRound = true;
+    this.opponentHistory[this.currentCombatOppName] = {
+      heroName: this.currentCombatOppName,
+      lastMetTurn: this.roundTurn,
+      tavernTier: this.currentCombatOppTier,
+      health: this.currentCombatOppHealth,
+      board: oppBoard,
+    };
+  }
+
+  private settleCombatRound(): void {
+    if (!this.combatCapturedThisRound) {
+      this.captureCombatOpponentBoard();
+    }
+    const round = this.roundTurn > 1 ? this.roundTurn - 1 : Math.max(1, this.roundTurn);
+    if (this.announcedCombatRounds.has(round)) return;
+    this.announcedCombatRounds.add(round);
+
+    const hero = this.getLocalHeroEntity();
+    const hpAfter = hero ? this.entityTotalHp(hero) : this.hpBeforeCombat;
+    const damageTaken = Math.max(0, this.hpBeforeCombat - hpAfter);
+    const oppSnap = this.currentCombatOppName ? this.opponentHistory[this.currentCombatOppName] : undefined;
+    const oppBefore = this.currentCombatOppHealth;
+    let oppAfter = oppBefore;
+    const trackedEnt = this.currentCombatOppEntityId !== null
+      ? this.entities.get(this.currentCombatOppEntityId)
+      : undefined;
+    if (trackedEnt) {
+      oppAfter = this.entityTotalHp(trackedEnt);
+    } else if (this.currentCombatOppName) {
+      for (const e of this.entities.values()) {
+        if (e.tags.CARDTYPE === 'HERO' && !BOB_OR_PLACEHOLDER_HERO_RE.test(e.cardId) && (e.name === this.currentCombatOppName || lookupBgOrShared(e.cardId)?.name === this.currentCombatOppName)) {
+          oppAfter = this.entityTotalHp(e);
+          break;
+        }
+      }
+    }
+    const oppDamage = oppBefore !== undefined && oppAfter !== undefined ? Math.max(0, oppBefore - oppAfter) : 0;
+    const outcome = damageTaken > 0 ? '负' : oppDamage > 0 ? '胜' : '平或结果未知';
+    const oppBoardText = oppSnap && oppSnap.board.length
+      ? oppSnap.board.map((m) => `${m.isGolden ? '金·' : ''}${m.name}(${m.attack}/${m.health}${m.keywords.length ? ' ' + m.keywords.join('/') : ''})`).join('、')
+      : '未捕获到对手随从';
+
+    this.pendingEvents.push({
+      kind: 'combat',
+      type: 'hearthstone.bg.combat',
+      trigger: 'debounce',
+      senderKey: `hs_bg:${this.matchId}:combat:t${round}`,
+      text: `第 ${round} 回合战斗结束：${outcome}${damageTaken > 0 ? `（我方受 ${damageTaken} 点伤害，剩余血甲 ${hpAfter}）` : oppDamage > 0 ? `（对对手造成 ${oppDamage} 点伤害）` : ''}。对手「${this.currentCombatOppName || '未知对手'}」开战阵容：${oppBoardText}。`,
+    });
+  }
+
+  private pushCoalescedEvent(ev: BgEngineEvent): void {
+    const last = this.pendingEvents[this.pendingEvents.length - 1];
+    if (ev.deferred && last && last.deferred && last.senderKey === ev.senderKey) {
+      last.text = ev.text;
+      if (ev.trigger === 'debounce') last.trigger = 'debounce';
+      return;
+    }
+    this.pendingEvents.push(ev);
+  }
+
+  private emitRecruitEvent(trigger: 'debounce' | 'piggyback'): void {
+    if (this.roundTurn <= 0 || this.isEnded()) return;
+    this.announcedRecruitRounds.add(this.roundTurn);
+    this.pushCoalescedEvent({
+      kind: 'recruit',
+      type: 'hearthstone.bg.recruit',
+      trigger,
+      senderKey: `hs_bg:${this.matchId}:recruit:t${this.roundTurn}`,
+      deferred: true,
+      tags: ['snapshot'],
+      text: renderBgRecruitEvent(this.snapshot()),
+    });
+  }
+
+  private matchPersonalSlotRule(ent: RawEntity): BgPersonalSlotRuleSpec | null {
+    const localPid = this.getLocalPlayer()?.playerId;
+    if (localPid === undefined || ent.tags.CONTROLLER !== String(localPid)) return null;
+    if (ent.tags.ZONE === 'REMOVEDFROMGAME' || ent.tags.ZONE === 'GRAVEYARD') return null;
+
+    const rules = getSeasonRules();
+    const ct = ent.tags.CARDTYPE ?? '';
+    const zone = ent.tags.ZONE ?? '';
+    for (const rule of rules.personalSlotRules) {
+      if (rule.matchCardIds?.length && !rule.matchCardIds.includes(ent.cardId)) continue;
+      if (rule.matchCardTypes?.length && !rule.matchCardTypes.includes(ct)) continue;
+      if (!rule.matchCardIds?.length && !rule.matchCardTypes?.length) continue;
+      if (rule.matchCardIdPattern && !new RegExp(rule.matchCardIdPattern).test(ent.cardId)) continue;
+      if (rule.excludeCardIdPattern && new RegExp(rule.excludeCardIdPattern).test(ent.cardId)) continue;
+      if (rule.matchZones?.length && !rule.matchZones.includes(zone)) {
+        if (!rule.requireSecretOrTag || numTag(ent.tags, rule.requireSecretOrTag, 0) <= 0) continue;
+      }
+      if (rule.requireSecretOrTag && zone !== 'SECRET' && numTag(ent.tags, rule.requireSecretOrTag, 0) <= 0) {
+        continue;
+      }
+      return rule;
+    }
+    return null;
+  }
+
+  private renderPersonalSlotStatus(ent: RawEntity, rule: BgPersonalSlotRuleSpec): string {
+    const total = rule.totalTag ? numTag(ent.tags, rule.totalTag, 0) : 0;
+    const progress = rule.progressTag ? numTag(ent.tags, rule.progressTag, 0) : 0;
+    const doneByTag = rule.doneTag ? numTag(ent.tags, rule.doneTag, 0) > 0 : false;
+    const done = doneByTag || (total > 0 && progress >= total);
+    if (done && rule.doneStatus) return rule.doneStatus;
+    if (total > 0 && rule.statusTemplate) {
+      return rule.statusTemplate
+        .replace(/\{progress\}/g, String(progress))
+        .replace(/\{total\}/g, String(total));
+    }
+    if (rule.inProgressTag && numTag(ent.tags, rule.inProgressTag, 0) > 0 && rule.inProgressTemplate) {
+      const coin = rule.coinTag ? numTag(ent.tags, rule.coinTag, 0) : 0;
+      return rule.inProgressTemplate.replace(/\{coin\}/g, String(coin));
+    }
+    if (rule.inPlayStatus && ent.tags.ZONE === 'PLAY') {
+      return rule.inPlayStatus;
+    }
+    if (rule.costTag) {
+      const cost = numTag(ent.tags, rule.costTag, -1);
+      if (cost >= 0 && rule.statusTemplate) {
+        return rule.statusTemplate.replace(/\{cost\}/g, String(cost));
+      }
+    }
+    if (rule.fallbackTag) {
+      const fv = numTag(ent.tags, rule.fallbackTag, 0);
+      if (fv > 0 && rule.fallbackTemplate) {
+        return rule.fallbackTemplate.replace(/\{value\}/g, String(fv));
+      }
+    }
+    if (rule.statusTemplate && !/\{(?:progress|total|cost|coin|value)\}/.test(rule.statusTemplate)) {
+      return rule.statusTemplate;
+    }
+    return rule.defaultStatus || '已激活';
+  }
+
+  private isMilestoneReached(slot: BgSeasonMechanics['personalSlots'][number]): boolean {
+    if (slot.category === 'QUEST_REWARD' || slot.category === 'TRINKET') return true;
+    return /已完成|已装备|已解锁|已激活/.test(slot.statusText);
+  }
+
+  private maybeEmitMilestone(ent: RawEntity): void {
+    const slotKey = `${ent.id}:${ent.cardId}`;
+    if (this.announcedMilestones.has(slotKey)) return;
+    this.announcedMilestones.add(slotKey);
+    const catalog = ent.cardId ? lookupBgOrShared(ent.cardId) : null;
+    const name = ent.name || catalog?.name || ent.cardId;
+    const summary = catalog?.text ? `（${catalog.text}）` : '（本地卡库未收录词条）';
+    this.pendingEvents.push({
+      kind: 'mechanic_milestone',
+      type: 'hearthstone.bg.mechanic_milestone',
+      trigger: 'piggyback',
+      senderKey: `hs_bg:${this.matchId}:mechanic_milestone:${ent.id}`,
+      text: `赛季机制里程碑达成：「${name}」已激活/完成${summary}。`,
+    });
+  }
+
+  private finalizeGameOver(): void {
+    if (this.announcedEnd) return;
+    this.phase = 'GAME_OVER';
+    this.announcedEnd = true;
+    const state = this.snapshot();
+    const hero = this.getLocalHeroEntity();
+    const place = this.lastKnownPlace
+      ?? (hero ? numTag(hero.tags, 'PLAYER_LEADERBOARD_PLACE', 0) : 0);
+    const placeText = place > 0 ? `第 ${place} 名` : (this.localPlayResult === 'WON' ? '第 1 名' : '名次未知');
+    const boardText = state.board.length
+      ? state.board.map((m) => `${m.isGolden ? '金·' : ''}${m.name}(${m.attack}/${m.health})`).join('、')
+      : '空场';
+    this.pendingEvents.push({
+      kind: 'end',
+      type: 'hearthstone.bg.end',
+      trigger: 'flush',
+      senderKey: `hs_bg:${this.matchId}:end`,
+      text: `酒馆战棋对局结束：最终排名 ${placeText}，共经历 ${state.turn} 回合。最终阵容：${boardText}。`,
+    });
+  }
+
+  snapshot(): BgBoardState {
+    const local = this.getLocalPlayer();
+    const bob = this.getBobPlayer();
+    const localPid = local ? String(local.playerId) : '';
+    const bobPid = bob ? String(bob.playerId) : '';
+
+    // 1. 可用种族池（优先 GameEntity / Player 的 BACON_SUBSET_*=1，其次开局大厅英雄实体采集的种族池）
+    const tribeSet = new Set<string>();
+    const scanTribes = (tags: Record<string, string>) => {
+      for (const [tag, zh] of Object.entries(BACON_SUBSET_TO_TRIBE)) {
+        if (tags[tag] === '1') tribeSet.add(zh);
+      }
+    };
+    scanTribes(this.gameTags);
+    if (local) scanTribes(local.tags);
+    if (tribeSet.size === 0) {
+      for (const t of this.observedTribes) tribeSet.add(t);
+    }
+
+    // 2. 己方英雄与技能
+    const heroEnt = this.getLocalHeroEntity();
+    let hero: BgBoardState['hero'] = null;
+    if (heroEnt) {
+      const hpEnt = localPid
+        ? [...this.entities.values()].find((e) => e.tags.CONTROLLER === localPid && e.tags.ZONE === 'PLAY' && e.tags.CARDTYPE === 'HERO_POWER')
+        : undefined;
+      const heroCatalog = heroEnt.cardId ? lookupBgOrShared(heroEnt.cardId) : null;
+      const hpCatalog = hpEnt?.cardId ? lookupBgOrShared(hpEnt.cardId) : null;
+      hero = {
+        cardId: heroEnt.cardId,
+        name: heroEnt.name || heroCatalog?.name || '未知英雄',
+        heroPowerName: hpEnt?.name || hpCatalog?.name || '英雄技能',
+        heroPowerCost: hpEnt ? numTag(hpEnt.tags, 'COST', 0) : 0,
+        health: Math.max(0, numTag(heroEnt.tags, 'HEALTH', 0) - numTag(heroEnt.tags, 'DAMAGE', 0)),
+        armor: Math.max(0, numTag(heroEnt.tags, 'ARMOR', 0)),
+      };
+    }
+
+    // 3. 经济、酒馆等级与升本费
+    const tier = Math.max(1, numTag(local?.tags ?? {}, 'PLAYER_TECH_LEVEL', 0) || numTag(heroEnt?.tags ?? {}, 'PLAYER_TECH_LEVEL', 1));
+    const goldMax = Math.max(0, numTag(local?.tags ?? {}, 'RESOURCES', 0));
+    const goldTemp = Math.max(0, numTag(local?.tags ?? {}, 'TEMP_RESOURCES', 0));
+    const goldUsed = Math.max(0, numTag(local?.tags ?? {}, 'RESOURCES_USED', 0));
+    const goldCurrent = Math.max(0, goldMax + goldTemp - goldUsed);
+    const upgradeBtn = localPid
+      ? [...this.entities.values()].find((e) => e.tags.CONTROLLER === localPid && e.tags.ZONE === 'PLAY' && TECH_UP_BUTTON_RE.test(e.cardId))
+      : undefined;
+    const upgradeCost = upgradeBtn ? numTag(upgradeBtn.tags, 'COST', 0) : 0;
+
+    // 4. 己方场面与手牌
+    const board = localPid ? this.buildMinionList(localPid) : [];
+    const hand: BgCardItem[] = [];
+    if (localPid) {
+      for (const e of this.entities.values()) {
+        if (e.tags.CONTROLLER !== localPid || e.tags.ZONE !== 'HAND') continue;
+        if (e.tags.CARDTYPE === 'HERO') continue;
+        const catalog = e.cardId ? lookupBgOrShared(e.cardId) : null;
+        hand.push({
+          entityId: e.id,
+          cardId: e.cardId,
+          name: e.name || catalog?.name || '未知卡牌',
+          cost: numTag(e.tags, 'COST', -1) >= 0 ? numTag(e.tags, 'COST', 0) : catalog?.tierOrCost,
+          cardType: catalog?.cardType || e.tags.CARDTYPE || '卡牌',
+          textMissing: e.cardId ? !catalog?.text : undefined,
+        });
+      }
+      hand.sort((a, b) => a.entityId - b.entityId);
+    }
+
+    // 5. 鲍勃酒馆商店（仅招募期有意义）
+    const shop: BgCardItem[] = [];
+    let isFrozen = false;
+    if (bobPid && this.phase === 'RECRUIT') {
+      const shopEnts = [...this.entities.values()]
+        .filter((e) => e.tags.CONTROLLER === bobPid && e.tags.ZONE === 'PLAY' && (e.tags.CARDTYPE === 'MINION' || e.tags.CARDTYPE === 'BATTLEGROUND_SPELL'))
+        .sort((a, b) => numTag(a.tags, 'ZONE_POSITION', 0) - numTag(b.tags, 'ZONE_POSITION', 0) || a.id - b.id);
+      for (const e of shopEnts) {
+        if (numTag(e.tags, 'FROZEN', 0) > 0) isFrozen = true;
+        const catalog = e.cardId ? lookupBgOrShared(e.cardId) : null;
+        const isSpell = e.tags.CARDTYPE === 'BATTLEGROUND_SPELL';
+        const statsSuffix = !isSpell && numTag(e.tags, 'ATK', -1) >= 0
+          ? ` ${numTag(e.tags, 'ATK', 0)}/${Math.max(0, numTag(e.tags, 'HEALTH', 0) - numTag(e.tags, 'DAMAGE', 0))}`
+          : '';
+        shop.push({
+          entityId: e.id,
+          cardId: e.cardId,
+          name: `${e.name || catalog?.name || '未知商品'}${statsSuffix}`,
+          cost: isSpell
+            ? numTag(e.tags, 'COST', catalog?.tierOrCost ?? 0)
+            : (numTag(e.tags, 'TECH_LEVEL', 0) || catalog?.tierOrCost || 3),
+          cardType: isSpell ? '酒馆法术' : '随从',
+          textMissing: e.cardId ? !catalog?.text : undefined,
+        });
+      }
+    }
+
+    // 6. 下轮对手
+    let nextOpponent: BgBoardState['nextOpponent'] = null;
+    const nextPid = numTag(local?.tags ?? {}, 'NEXT_OPPONENT_PLAYER_ID', 0)
+      || numTag(heroEnt?.tags ?? {}, 'NEXT_OPPONENT_PLAYER_ID', 0);
+    if (nextPid > 0) {
+      const oppHero = this.findLobbyHeroByPlayerId(nextPid);
+      if (oppHero) {
+        const oppName = this.resolveEntityName(oppHero.id) || '未知对手';
+        const met = this.opponentHistory[oppName];
+        nextOpponent = {
+          heroName: oppName,
+          tavernTier: numTag(oppHero.tags, 'PLAYER_TECH_LEVEL', 0) || undefined,
+          health: this.entityTotalHp(oppHero),
+          lastMetTurn: met?.lastMetTurn,
+        };
+      }
+    }
+
+    // 7. 三类赛季机制槽位
+    const seasonMechanics = this.buildSeasonMechanics(localPid);
+
+    return {
+      matchId: this.matchId,
+      turn: this.roundTurn,
+      phase: this.phase,
+      availableTribes: [...tribeSet],
+      hero,
+      tavern: { tier, goldCurrent, goldMax, upgradeCost, isFrozen },
+      board,
+      hand,
+      shop,
+      nextOpponent,
+      seasonMechanics,
+      opponentHistory: this.exportOpponentHistory(),
+    };
+  }
+
+  private buildSeasonMechanics(localPid: string): BgSeasonMechanics {
+    const rules = getSeasonRules();
+
+    // 1) 全局规则型（由 bg_season_rules.json globalRuleRules 声明式驱动）
+    const globalRules: BgSeasonMechanics['globalRules'] = [];
+    const seenGlobal = new Set<string>();
+    for (const rule of rules.globalRuleRules) {
+      const tagsOk = !rule.matchGameTags
+        || Object.entries(rule.matchGameTags).every(([k, v]) => this.gameTags[k] === v);
+      if (!tagsOk) continue;
+
+      let matchedAnyEntity = false;
+      for (const e of this.entities.values()) {
+        if (!e.cardId) continue;
+        if (rule.matchCardIds?.length && !rule.matchCardIds.includes(e.cardId)) continue;
+        if (rule.matchCardTypes?.length && !rule.matchCardTypes.includes(e.tags.CARDTYPE ?? '')) continue;
+        if (!rule.matchCardIds?.length && !rule.matchCardTypes?.length) continue;
+        if (rule.matchZones?.length && e.tags.ZONE && !rule.matchZones.includes(e.tags.ZONE)) continue;
+        matchedAnyEntity = true;
+        if (seenGlobal.has(e.cardId)) continue;
+        seenGlobal.add(e.cardId);
+        const cat = lookupBgOrShared(e.cardId);
+        globalRules.push({
+          cardId: e.cardId,
+          name: e.name || cat?.name || rule.defaultName || e.cardId,
+          summary: cat?.text || rule.defaultSummary || '本地卡库未收录词条描述',
+          textMissing: !(cat?.text || rule.defaultSummary),
+        });
+      }
+
+      if (!matchedAnyEntity && rule.matchGameTags && rule.matchCardIds?.length) {
+        const cardId = rule.matchCardIds[0];
+        if (!seenGlobal.has(cardId)) {
+          seenGlobal.add(cardId);
+          const cat = lookupBgOrShared(cardId);
+          globalRules.push({
+            cardId,
+            name: cat?.name || rule.defaultName || cardId,
+            summary: cat?.text || rule.defaultSummary || '本地卡库未收录词条描述',
+            textMissing: !(cat?.text || rule.defaultSummary),
+          });
+        }
+      }
+    }
+    if (globalRules.length > 0) this.globalRulesCache = globalRules;
+
+    // 2) 个人槽位与进度型（由 bg_season_rules.json personalSlotRules 声明式驱动）
+    const personalSlots: BgSeasonMechanics['personalSlots'] = [];
+    if (localPid) {
+      for (const e of this.entities.values()) {
+        const rule = this.matchPersonalSlotRule(e);
+        if (!rule) continue;
+        const cat = e.cardId ? lookupBgOrShared(e.cardId) : null;
+        const name = e.name || cat?.name || e.cardId;
+        personalSlots.push({
+          slotId: String(e.id),
+          category: rule.category,
+          cardId: e.cardId,
+          name,
+          statusText: this.renderPersonalSlotStatus(e, rule),
+          summary: cat?.text || undefined,
+          textMissing: !cat?.text,
+        });
+      }
+    }
+
+    // 3) 关键抉择型（由 bg_season_rules.json choiceSourceRules 声明式驱动）
+    let activeChoice: BgSeasonMechanics['activeChoice'] = null;
+    const effectiveChoice = this.activeChoice ?? (this.curChoice?.choiceType === 'GENERAL' ? this.curChoice : null);
+    if (effectiveChoice && effectiveChoice.entityIds.length > 0) {
+      const ch = effectiveChoice;
+      const sourceEnt = ch.sourceCardId ? lookupBgOrShared(ch.sourceCardId) : null;
+      const sourceRawType = sourceEnt?.rawType ?? '';
+      const optionTypes = new Set(ch.entityIds.map((id) => this.entities.get(id)?.tags.CARDTYPE ?? ''));
+
+      let matchedChoiceRule: BgChoiceSourceRuleSpec | null = null;
+      for (const cr of rules.choiceSourceRules) {
+        const bySrcId = Boolean(cr.matchSourceCardIdPattern && new RegExp(cr.matchSourceCardIdPattern).test(ch.sourceCardId));
+        const bySrcType = Boolean(cr.matchSourceTypes?.length && sourceRawType && cr.matchSourceTypes.includes(sourceRawType));
+        const byOptType = Boolean(cr.matchOptionCardTypes?.length && cr.matchOptionCardTypes.some((t) => optionTypes.has(t)));
+        if (bySrcId || bySrcType || byOptType) {
+          matchedChoiceRule = cr;
+          break;
+        }
+      }
+
+      const fallbackTriple = TRIPLE_CHOICE_SOURCE_RE.test(ch.sourceCardId);
+      const fallbackMech = MECHANIC_CHOICE_SOURCE_RE.test(ch.sourceCardId)
+        || [...optionTypes].some((t) => BG_MECHANIC_CARD_TYPES.has(t));
+      const choiceType: NonNullable<BgSeasonMechanics['activeChoice']>['choiceType'] =
+        matchedChoiceRule?.choiceType ?? (fallbackTriple ? 'TRIPLE_DISCOVER' : fallbackMech ? 'MECHANIC_CHOICE' : 'OTHER');
+      const title = ch.sourceName
+        ? (matchedChoiceRule?.titleTemplate
+            ? matchedChoiceRule.titleTemplate.replace(/\{sourceName\}/g, ch.sourceName)
+            : (choiceType === 'TRIPLE_DISCOVER' ? '三连发现' : `${ch.sourceName}抉择`))
+        : (matchedChoiceRule?.title ?? (choiceType === 'TRIPLE_DISCOVER' ? '三连发现' : '关键抉择'));
+
+      activeChoice = {
+        choiceId: ch.id,
+        choiceType,
+        title,
+        options: ch.entityIds.map((id) => {
+          const ent = this.entities.get(id);
+          const cardId = ent?.cardId ?? '';
+          const cat = cardId ? lookupBgOrShared(cardId) : null;
+          const cost = ent ? numTag(ent.tags, 'COST', -1) : -1;
+          return {
+            cardId,
+            name: ent?.name || cat?.name || cardId || `实体#${id}`,
+            cost: cost >= 0 ? cost : cat?.tierOrCost,
+            summary: cat?.text || '本地卡库未收录词条描述',
+            textMissing: !cat?.text,
+          };
+        }),
+      };
+    }
+
+    return {
+      globalRules: globalRules.length ? globalRules : this.globalRulesCache,
+      personalSlots,
+      activeChoice,
+    };
+  }
+}
+
+export function coalesceBgDeferredEvents(events: BgEngineEvent[]): BgEngineEvent[] {
+  if (events.length <= 1) return events;
+  const out: BgEngineEvent[] = [];
+  const deferredIdx = new Map<string, number>();
+  for (const ev of events) {
+    if (!ev.deferred) {
+      out.push(ev);
+      continue;
+    }
+    const existing = deferredIdx.get(ev.senderKey);
+    if (existing !== undefined) {
+      const prev = out[existing];
+      out[existing] = {
+        ...ev,
+        trigger: prev.trigger === 'debounce' || ev.trigger === 'debounce' ? 'debounce' : ev.trigger,
+      };
+    } else {
+      deferredIdx.set(ev.senderKey, out.length);
+      out.push({ ...ev });
+    }
+  }
+  return out;
+}
+
+function formatGlobalRulesBrief(rules: BgSeasonMechanics['globalRules']): string {
+  if (!rules.length) return '';
+  const items = rules.map((r) => `${r.name}${r.textMissing ? '（词条未收录）' : `：${r.summary}`}`);
+  return `本局全局规则：${items.join('；')}。`;
+}
+
+function formatMinionLine(m: BgMinion): string {
+  const prefix = m.isGolden ? '金·' : '';
+  const tribe = m.tribe ? `[${m.tribe}]` : '';
+  const kw = m.keywords.length ? ` ${m.keywords.join('/')}` : '';
+  return `${m.position || '?'}.${prefix}${m.name}${tribe}(${m.attack}/${m.health}${kw})`;
+}
+
+export function renderBgBoard(state: BgBoardState, includeShop = true): string {
+  const lines: string[] = [];
+  const heroLine = state.hero
+    ? `${state.hero.name}（血 ${state.hero.health}${state.hero.armor ? ` + 甲 ${state.hero.armor}` : ''}，技能「${state.hero.heroPowerName}」${state.hero.heroPowerCost}费）`
+    : '英雄未锁定';
+  const tribesLine = state.availableTribes.length ? state.availableTribes.join('、') : '待读取';
+  lines.push(`酒馆战棋 第 ${state.turn} 回合（${bgPhaseNameZh(state.phase)}）· ${heroLine}`);
+  lines.push(`酒馆 ${state.tavern.tier} 本 · 金币 ${state.tavern.goldCurrent}/${state.tavern.goldMax} · 升本需 ${state.tavern.upgradeCost} 币${state.tavern.isFrozen ? ' · 商店已冻结' : ''} · 种族：${tribesLine}`);
+
+  if (state.seasonMechanics.globalRules.length) {
+    lines.push(`全局规则：${state.seasonMechanics.globalRules.map((r) => `${r.name}${r.textMissing ? '(未收录)' : `(${r.summary})`}`).join('；')}`);
+  }
+  if (state.seasonMechanics.personalSlots.length) {
+    lines.push(`个人机制：${state.seasonMechanics.personalSlots.map((s) => `${s.name}[${s.statusText}]${s.textMissing ? '(词条未收录)' : s.summary ? `(${s.summary})` : ''}`).join('；')}`);
+  }
+
+  lines.push(`场面(${state.board.length}/7)：${state.board.length ? state.board.map(formatMinionLine).join(' | ') : '空场'}`);
+  lines.push(`手牌(${state.hand.length})：${state.hand.length ? state.hand.map((c) => `${c.name}${c.cost !== undefined ? `(${c.cost}费)` : ''}${c.textMissing ? '[未收录]' : ''}`).join('、') : '空'}`);
+
+  if (includeShop) {
+    lines.push(`商店(${state.shop.length})：${state.shop.length ? state.shop.map((c) => `${c.name}[${c.cardType}${c.cost !== undefined ? `·${c.cost}币` : ''}]${c.textMissing ? '(未收录)' : ''}`).join(' | ') : (state.phase === 'RECRUIT' ? '空' : '非招募阶段不可见')}`);
+  }
+
+  if (state.nextOpponent) {
+    const metText = state.nextOpponent.lastMetTurn !== undefined
+      ? `上次交手第 ${state.nextOpponent.lastMetTurn} 回合`
+      : '本局尚未交手';
+    lines.push(`下轮对手：${state.nextOpponent.heroName}（${state.nextOpponent.tavernTier ?? '?'}本，血甲 ${state.nextOpponent.health ?? '?'}，${metText}）`);
+  }
+
+  if (state.seasonMechanics.activeChoice) {
+    const ch = state.seasonMechanics.activeChoice;
+    lines.push(`当前弹窗「${ch.title}」：${ch.options.map((o, i) => `${i + 1}.${o.name}${o.textMissing ? '(词条未收录)' : `：${o.summary}`}`).join(' | ')}`);
+  }
+
+  return lines.join('\n');
+}
+
+export function renderBgRecruitEvent(state: BgBoardState): string {
+  return renderBgBoard(state, true);
+}
+
+export function renderBgChoiceEvent(state: BgBoardState): string {
+  const ch = state.seasonMechanics.activeChoice;
+  if (!ch) return renderBgBoard(state, false);
+  const opts = ch.options.map((o, i) => `${i + 1}. ${o.name}${o.cost !== undefined ? `(${o.cost}币)` : ''}：${o.textMissing ? '本地卡库未收录该词条描述' : o.summary}`).join('\n');
+  return `酒馆战棋第 ${state.turn} 回合触发【${ch.title}】（当前剩余金币 ${state.tavern.goldCurrent}/${state.tavern.goldMax}，酒馆 ${state.tavern.tier} 本）：\n${opts}`;
+}
+
+export function renderBgOpponentHistory(state: BgBoardState, heroName?: string): string {
+  const entries = Object.values(state.opponentHistory);
+  if (heroName && heroName.trim()) {
+    const q = heroName.trim().toLowerCase();
+    const matched = entries.filter((e) => e.heroName.toLowerCase().includes(q));
+    if (!matched.length) {
+      return GUARDRAIL_TEXT.opponent_not_met;
+    }
+    return matched.map(formatOppHistoryLine).join('\n');
+  }
+  if (!entries.length) {
+    return GUARDRAIL_TEXT.opponent_not_met;
+  }
+  entries.sort((a, b) => b.lastMetTurn - a.lastMetTurn);
+  return entries.map(formatOppHistoryLine).join('\n');
+}
+
+function formatOppHistoryLine(opp: BgOpponentSnapshot): string {
+  const board = opp.board.length ? opp.board.map(formatMinionLine).join(' | ') : '空场';
+  return `${opp.heroName}（第 ${opp.lastMetTurn} 回合交战 · ${opp.tavernTier ?? '?'}本 · 血甲 ${opp.health ?? '?'}）：${board}`;
+}

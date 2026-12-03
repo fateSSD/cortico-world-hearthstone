@@ -1,8 +1,8 @@
 # 炉石陪打 · cortico-world-hearthstone
 
-Coopani 的 World 扩展。她坐在旁边看你打炉石——知道你多少血、场上有什么、还剩几张牌、对面铺了几个随从,这手该解场还是该压,费够不够上那张大牌,对面有没有斩杀。在该开口的时候开口。
+Coopani 的 World 扩展（**2.0 起支持传统对战 + 酒馆战棋双模式自动切换**）。她坐在旁边只读 `Power.log` 看你打炉石：传统模式报血甲、场面、手牌、斩杀、双边记牌与复盘；酒馆战棋 8 人单人模式实时报选英雄、本数金币商店、三连与赛季机制槽位、开战前对手阵容历史与战后结算。
 
-**只看,不动手。** 不模拟点击、不碰游戏进程、不替你出牌。
+**只看,不动手。** 不模拟点击、不碰游戏进程、不读内存、不内置胜率模拟（酒馆战棋禁用代打按钮）。
 
 打完一局还能陪你复盘:哪一手走了岔路、她当时建议了什么、你实际打了什么。
 
@@ -51,7 +51,22 @@ LogLevel=1
 FilePrinting=true
 ConsolePrinting=false
 ScreenPrinting=false
+Verbose=true
 ```
+
+---
+
+## 酒馆战棋与双模式卡库（2.0.0）
+
+- **自动模式路由**：通过 `ModeRouter` 根据 `GameType=` 自动锁定**传统对战**或**酒馆战棋（8 人单人模式）**；遇到双打（`GT_BATTLEGROUNDS_DUO`）、佣兵等未支持模式自动暂停解析并诚实告知；支持中途启动冷回放与进程内/客户端重启重连恢复。
+- **战棋看得到**：选英雄与可用种族池、英雄血甲/技能、酒馆等级/升本费/金币/冻店、己方阵容/手牌/商店、声明式三类赛季机制（全局规则 / 个人进度槽位 / 关键抉择弹窗）、开战前已截帧的对手阵容历史（不被亡语衍生污染）、战后伤血与排名。
+- **战棋看不到**：未交手对手的实时阵容、排行榜连胜/三连明细、精确胜率模拟；且战棋下扩展面板禁用「这局你来打」代打按钮。
+- **新增工具**：`hs_bg_get_board`（实时局面）、`hs_bg_get_opponent_history`（已交战对手阵容历史）、`hs_lookup_card`（双模式统一查卡，支持「铜须」「瑞文」等别名）。
+- **三层瘦身本地卡库**：
+  1. 扩展内嵌 `src/data/{meta.json, cards_bg.min.json, cards_constructed.min.json, bg_season_rules.json}`（约 `2.2 MB`）；
+  2. 可选热缓存目录 `{dataDir}/hearthstone-cards/cache/`（支持配置 `cardCatalogMetaUrl` 做 `sha256` 原子热同步）；
+  3. 首日微补丁与自定义别名 `{dataDir}/hearthstone-cards/mods/bg_season_override.json`。
+  - 重建卡库脚本：`node tools/build-card-catalog.mjs`（带 `ETag`/Build 跳过，传 `--force` 强制重抓）。
 
 然后**重启炉石**。启动后 `C:\Program Files (x86)\Hearthstone\Logs\<会话目录>\Power.log` 会开始写。
 

@@ -53,8 +53,14 @@ const TEXT = {
     figReinstall: '重装形象包',
     figInstalling: '正在装…',
     selfPlayNote: '按了之后她会气泡里问你一句，你答了才开始。她要先开着「电脑操作」才动得了手。',
+    selfPlayBgNote: '酒馆战棋仅支持实时陪打与局面解读，不支持代打操作。',
     selfPlaySent: '叫她了 —— 等她气泡里问你',
     selfPlayFail: '没叫到，面板连不上服务端',
+    bgHero: '英雄',
+    bgTier: '酒馆',
+    bgGold: '金币',
+    bgBoard: '阵容',
+    bgOpp: '下轮',
     thoughts: '她最近想到的',
     thoughtsEmpty: '还没写过。打完一局她可能会记一句。',
     feedback: '报 bug / 提需求',
@@ -152,8 +158,14 @@ const TEXT = {
     figReinstall: 'Install again',
     figInstalling: 'Installing…',
     selfPlayNote: 'She will ask you in a bubble first — nothing happens until you say yes. Computer use must be enabled for her to act.',
+    selfPlayBgNote: 'Battlegrounds only supports live commentary and board advice — auto-play is disabled.',
     selfPlaySent: 'Asked her — wait for the bubble',
     selfPlayFail: 'Could not reach the server',
+    bgHero: 'Hero',
+    bgTier: 'Tier',
+    bgGold: 'Gold',
+    bgBoard: 'Board',
+    bgOpp: 'Next',
     thoughts: 'On her mind lately',
     thoughtsEmpty: 'Nothing yet. She writes one after a match now and then.',
     feedback: 'Report a bug / ask for a feature',
@@ -594,9 +606,14 @@ function mount(ctx) {
     if (selfPlayBtn.disabled) return;
     selfPlayBtn.disabled = true;
     try {
-      await ctx.invoke('selfplay');
-      selfPlayNote.textContent = t.selfPlaySent;
-      selfPlayNote.classList.add('is-ok');
+      const res = await ctx.invoke('selfplay');
+      if (res && res.ok === false) {
+        selfPlayNote.textContent = res.message || t.selfPlayBgNote;
+        selfPlayNote.classList.add('is-bad');
+      } else {
+        selfPlayNote.textContent = t.selfPlaySent;
+        selfPlayNote.classList.add('is-ok');
+      }
     } catch {
       selfPlayNote.textContent = t.selfPlayFail;
       selfPlayNote.classList.add('is-bad');
@@ -604,8 +621,8 @@ function mount(ctx) {
     // 5 秒后恢复原样 —— 提示留在那儿会变成一块「已经叫过了」的死状态，
     // 下一局他想再叫一次时会以为按钮坏了。
     setTimeout(() => {
-      selfPlayBtn.disabled = false;
-      selfPlayNote.textContent = t.selfPlayNote;
+      selfPlayBtn.disabled = latestGameMode === 'battlegrounds' || latestGameMode === 'unsupported';
+      selfPlayNote.textContent = latestGameMode === 'battlegrounds' ? t.selfPlayBgNote : t.selfPlayNote;
       selfPlayNote.classList.remove('is-ok', 'is-bad');
     }, 5000);
   }, { signal: ctx.signal });
@@ -617,6 +634,7 @@ function mount(ctx) {
 
   let busy = false;
   let lastKey = '';
+  let latestGameMode = 'idle';
   let latestTracker = null;
   let myTrackerSig = '';
   let oppTrackerSig = '';
@@ -687,6 +705,29 @@ function mount(ctx) {
 
   const renderStats = (status) => {
     stats.replaceChildren();
+    if (status.bg) {
+      const bg = status.bg;
+      const hpText = bg.armor ? `${bg.hp}+${bg.armor}` : String(bg.hp);
+      stats.append(
+        cell(bg.heroName || t.bgHero, hpText),
+        cell(t.bgTier, `${bg.tier}本 (${bg.upgradeCost}币)`),
+        cell(t.bgGold, `${bg.goldCurrent}/${bg.goldMax}`),
+        cell(t.bgBoard, `${bg.boardCount}/7`),
+      );
+      if (bg.nextOpponent) {
+        stats.append(cell(t.bgOpp, bg.nextOpponent));
+      }
+      const metaBits = [
+        bg.tribes.length ? `种族：${bg.tribes.join('·')}` : '',
+        bg.boardSummary,
+        bg.mechanics.length ? `机制：${bg.mechanics.join('；')}` : '',
+        bg.syncWarning || '',
+      ].filter(Boolean);
+      if (metaBits.length) {
+        stats.append(el(doc, 'div', 'hs-note hs-note-full', metaBits.join(' | ')));
+      }
+      return;
+    }
     if (!status.me || !status.foe) {
       stats.append(el(doc, 'div', 'hs-note', status.note || t.noGame));
       return;
@@ -703,6 +744,13 @@ function mount(ctx) {
   };
 
   const renderHead = (status) => {
+    if (status.bg) {
+      headText.textContent = status.ended
+        ? `${t.turn(status.bg.turn)} · ${t.ended}`
+        : `酒馆战棋 · ${t.turn(status.bg.turn)} · ${status.bg.phaseZh}`;
+      chip(status.ended ? 'off' : status.bg.phase === 'RECRUIT' ? 'on' : 'idle');
+      return;
+    }
     if (status.turn === null) {
       headText.textContent = status.phase === 'no-log' ? t.noLog : t.watch;
       chip('off');
@@ -1018,6 +1066,7 @@ function mount(ctx) {
 
   const apply = (payload) => {
     if (!payload || !payload.status) return;
+    latestGameMode = payload.status.gameMode || (payload.status.bg ? 'battlegrounds' : 'idle');
     renderHead(payload.status);
     renderProgress(payload.status);
     renderStats(payload.status);
@@ -1027,7 +1076,12 @@ function mount(ctx) {
     renderThoughts(payload.status.thoughts);
     renderFigure(payload.figure);
     if (payload.advice !== undefined) renderAdvice(payload.advice);
-    button.disabled = busy || payload.status.ended || !payload.status.me;
+    button.disabled = busy || payload.status.ended || (!payload.status.me && !payload.status.bg);
+    const isBgOrUnsup = latestGameMode === 'battlegrounds' || latestGameMode === 'unsupported';
+    selfPlayBtn.disabled = isBgOrUnsup;
+    if (!selfPlayNote.classList.contains('is-ok') && !selfPlayNote.classList.contains('is-bad')) {
+      selfPlayNote.textContent = latestGameMode === 'battlegrounds' ? t.selfPlayBgNote : t.selfPlayNote;
+    }
   };
 
   /**
