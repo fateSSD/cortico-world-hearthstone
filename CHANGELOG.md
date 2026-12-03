@@ -1,5 +1,20 @@
 # 更新日志
 
+## 2.0.1 — 2026-12-03（酒馆战棋定价纠偏、招募防刷屏与实机打法修复）
+
+- **酒馆战棋商店 / 手牌 / 抉择定价与文案纠偏**（`src/bg-engine.ts`、`src/guardrails.ts`）：
+  - 商店随从 `cost` 固定按 `3` 金币起步（仅当 `BACON_OVERRIDE_BG_COST > 0` 或显式 `COST` 时才改价），星级独立存入 `tier` 并渲染为 `[N本·M币]`，不再误将 `TECH_LEVEL` 当作 `1币` 诱导「3 币买 3 只」。
+  - 手牌渲染头部明确「均0币免费打出」，随从仅标注 `(N本)`，彻底去除误导性的 `(N费)`。
+  - 关键抉择严格区分付费选项（`BATTLEGROUND_TRINKET` 或 `BACON_OVERRIDE_BG_COST > 0` 标 `(N币)`，且不再误读 `CARD_ALTERNATE_COST=5` 扭曲币币种 ID 为 `5币`）与免费随从/常规发现（渲染 `(N本·免费选)` / `(免费选)`）。
+  - 选英雄种族不足 5 个时 `renderBgStartAnchor` 诚实标注「完整 5 个可用种族待第 1 回合刷出后补全」。
+- **实机暴露的三项战棋引擎与事件流 Bug 修复**（`src/bg-engine.ts`、`src/world.ts`）：
+  - **招募快照跨轮防刷屏**：`pushBgEngineEvent()` 对未消费的同回合 `hearthstone.bg.recruit` 延迟占位去重（避免多次轮询在宿主排队吐出十几至二十几份重复快照），并对可见渲染结果无变化的重排静默抑制。
+  - **战斗结算回合号精准对齐**：进入战斗即锁定 `combatRoundTurn`，修复真实日志先切 `BOARD_VISUAL_STATE=1` 再递增 `TURN` 导致战报与交战历史回合号一律少 1 的偏移。
+  - **时空扭曲酒馆倒计时实时推演**：同步识别 `GameEntity` 上的 `BACON_ALT_TAVERN_IN_PROGRESS` 开关、清洗词条内静态「还剩3回合！」，并按回合数准确展示 `还剩 N 回合` / `本回合开启` / `进行中` / `已结束`。
+- **酒馆战棋提示词铁律补充**（`ENV_PROMPT.md`）：新增「酒馆战棋经济与节奏铁律」，明确金币每回合清零不跨回合保留、低血量残局严禁花光金币空过升本、以及核心联动/多张同类法术需先 `hs_lookup_card` 逐张核对；`hearthstone-style.md` 8 条个人立场保持原样未动。
+
+测试：`607` 项运行，`605` 通过，`2` 跳过，`0` 失败；真实双局 `Power.log` 回放战斗回合与扭曲酒馆倒计时全对齐；`verify-world.mjs` `37/37` 通过。
+
 ## 2.0.0 — 2026-12-03（双模式合包：酒馆战棋实时陪打 + 三层瘦身卡库与声明式赛季映射）
 
 - **三层架构解耦与模式自动路由**（`src/mode-router.ts`、`src/constructed-engine.ts`、`src/log-source.ts`、`src/guardrails.ts`）：

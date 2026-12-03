@@ -799,6 +799,11 @@ export class HearthstoneWorld implements World {
   private pendingTurns = new Map<number, TurnAttempt>();
   /** 已回收但已 render/append 的 attempt；迟到 delivered 仍须结算自己的账，绝不能误删或串到 B。 */
   private retiredTurnAttempts = new Map<number, TurnAttempt>();
+  /** 已入队尚未 render() 的战棋招募延迟事件（senderKey -> { queuedAt, trigger }），防止同回合跨轮询堆叠多份快照。 */
+  private readonly pendingBgRecruitDeferred = new Map<string, { queuedAt: number; trigger: 'debounce' | 'piggyback' }>();
+  /** 同回合上次已实际 render 交付的战棋招募文本，避免无可见变化的内部 tag 抖动重复刷屏。 */
+  private readonly lastBgRecruitRendered = new Map<string, string>();
+  private lastBgRecruitMatchId = '';
   /** 竞技场代次号：每次清空竞技场/重置选牌/停止时递增，防止在途 LLM 推演写回旧数据。 */
   private arenaGeneration = 0;
   /** stop 切代后，迟到的第二意见只结算用量，不再拼进工具回执。 */
@@ -1051,6 +1056,9 @@ export class HearthstoneWorld implements World {
     this.queuedTurnAttempt = 0;
     this.pendingTurns.clear();
     this.retiredTurnAttempts.clear();
+    this.pendingBgRecruitDeferred.clear();
+    this.lastBgRecruitRendered.clear();
+    this.lastBgRecruitMatchId = '';
     this.host = null;
     this.log = null;
   }
@@ -3273,17 +3281,42 @@ export class HearthstoneWorld implements World {
       const expectedKind = bev.kind;
       const expectedRound = this.bg.getTurn();
       const initialText = bev.text;
+
+      if (expectedMatchId !== this.lastBgRecruitMatchId) {
+        this.pendingBgRecruitDeferred.clear();
+        this.lastBgRecruitRendered.clear();
+        this.lastBgRecruitMatchId = expectedMatchId;
+      }
+
+      if (expectedKind === 'recruit') {
+        const existing = this.pendingBgRecruitDeferred.get(bev.senderKey);
+        if (
+          existing
+          && Date.now() - existing.queuedAt < 30_000
+          && !(existing.trigger === 'piggyback' && bev.trigger === 'debounce')
+        ) {
+          return;
+        }
+        this.pendingBgRecruitDeferred.set(bev.senderKey, { queuedAt: Date.now(), trigger: bev.trigger });
+      }
+
       // 同步调用 pushDeferred 后再让其它 async event 走 enqueue
       pushMethod.call(this.host, {
         type: bev.type,
         senderKey: bev.senderKey,
         tags: bev.tags,
         render: () => {
+          if (expectedKind === 'recruit') {
+            this.pendingBgRecruitDeferred.delete(bev.senderKey);
+          }
           if (this.cfg.mode === 'quiet' || this.musicRunning) return null;
           if (this.router.state !== 'ACTIVE_BG' || this.bg.getMatchId() !== expectedMatchId) return null;
           if (expectedKind === 'recruit') {
             if (this.bg.isEnded() || this.bg.getPhase() !== 'RECRUIT' || this.bg.getTurn() !== expectedRound) return null;
-            return renderBgBoard(this.bg.snapshot(), true);
+            const rendered = renderBgBoard(this.bg.snapshot(), true);
+            if (this.lastBgRecruitRendered.get(bev.senderKey) === rendered) return null;
+            this.lastBgRecruitRendered.set(bev.senderKey, rendered);
+            return rendered;
           }
           return initialText;
         },

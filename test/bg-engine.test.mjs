@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { BattlegroundsEngine, renderBgBoard, renderBgOpponentHistory } from '../src/bg-engine.ts';
+import { BattlegroundsEngine, renderBgBoard, renderBgChoiceEvent, renderBgOpponentHistory } from '../src/bg-engine.ts';
 import { formatCatalogEntries, searchCardCatalog } from '../src/card-catalog.ts';
-import { GUARDRAIL_TEXT } from '../src/guardrails.ts';
+import { GUARDRAIL_TEXT, renderBgStartAnchor } from '../src/guardrails.ts';
 
 function sampleBgGameLines() {
   return [
@@ -320,4 +320,186 @@ test('战棋真机回归：5 种族收集、完整 4 英雄与 3 选项块、CHA
   assert.match(combatEv2.text, /胜/);
   assert.match(combatEv2.text, /7 点伤害/);
   assert.match(combatEv2.text, /陨烬/);
+});
+
+test('战棋定价与文案纠偏：商店随从统一3币(含覆盖价)、手牌0币+本数、抉择区分付费与免费、种族未满5个、BlackMarket去静态倒计时与9回合后已结束', () => {
+  // 1. renderBgStartAnchor 种族数分档
+  assert.match(renderBgStartAnchor({ heroes: ['大帝'], tribes: [] }), /待第 1 回合读取/);
+  assert.match(renderBgStartAnchor({ heroes: ['大帝'], tribes: ['龙'] }), /目前已读出种族：龙（完整 5 个可用种族待第 1 回合刷出后补全）/);
+  assert.match(
+    renderBgStartAnchor({ heroes: ['大帝'], tribes: ['龙', '野兽', '鱼人', '海盗', '元素'] }),
+    /本局种族：龙、野兽、鱼人、海盗、元素。/,
+  );
+
+  // 2. 商店 3 币 vs 覆写价、手牌 0 币、BlackMarket 静态倒计时清洗 & Turn>9 已结束
+  const bg = new BattlegroundsEngine();
+  bg.reset('bg-pricing-fix');
+  bg.feed([
+    ...sampleBgGameLines(),
+    'D 19:12:08.0000000 GameState.DebugPrintPower() -     TAG_CHANGE Entity=GameEntity tag=BACON_ALT_TAVERN_SYSTEM_ACTIVE value=1',
+    'D 19:12:08.0000000 GameState.DebugPrintPower() -     FULL_ENTITY - Creating ID=45 CardID=BG34_BlackMarket',
+    'D 19:12:08.0000000 GameState.DebugPrintPower() -         tag=CARDTYPE value=ENCHANTMENT',
+    'D 19:12:08.0000000 GameState.DebugPrintPower() -         tag=CONTROLLER value=2',
+    'D 19:12:08.0000000 GameState.DebugPrintPower() -         tag=ZONE value=PLAY',
+    'D 19:12:08.0000000 GameState.DebugPrintPower() -         tag=TAG_SCRIPT_DATA_NUM_1 value=5',
+    'D 19:12:21.0000000 GameState.DebugPrintPower() -     TAG_CHANGE Entity=测试玩家#1234 tag=HERO_ENTITY value=85',
+    'D 19:12:21.0000000 GameState.DebugPrintPower() -     TAG_CHANGE Entity=85 tag=ZONE value=PLAY',
+    'D 19:13:18.0000000 GameState.DebugPrintPower() -     TAG_CHANGE Entity=GameEntity tag=TURN value=1',
+    'D 19:13:18.1000000 GameState.DebugPrintPower() -     TAG_CHANGE Entity=GameEntity tag=BOARD_VISUAL_STATE value=1',
+    'D 19:13:18.2000000 GameState.DebugPrintPower() -     TAG_CHANGE Entity=GameEntity tag=STEP value=MAIN_ACTION',
+    'D 19:13:19.0000000 GameState.DebugPrintPower() -     TAG_CHANGE Entity=测试玩家#1234 tag=RESOURCES value=3',
+    // 手牌 6 本龙（不应标注 6 费）
+    'D 19:13:20.0000000 GameState.DebugPrintPower() -     FULL_ENTITY - Creating ID=501 CardID=BG32_822',
+    'D 19:13:20.0000000 GameState.DebugPrintPower() -         tag=CARDTYPE value=MINION',
+    'D 19:13:20.0000000 GameState.DebugPrintPower() -         tag=CONTROLLER value=2',
+    'D 19:13:20.0000000 GameState.DebugPrintPower() -         tag=ZONE value=HAND',
+    'D 19:13:20.0000000 GameState.DebugPrintPower() -         tag=TECH_LEVEL value=6',
+    // 商店：普通 1 本随从(3币) + 覆写减费随从(1币) + 2 币酒馆法术
+    'D 19:13:21.0000000 GameState.DebugPrintPower() -     FULL_ENTITY - Creating ID=502 CardID=BG28_590',
+    'D 19:13:21.0000000 GameState.DebugPrintPower() -         tag=CARDTYPE value=MINION',
+    'D 19:13:21.0000000 GameState.DebugPrintPower() -         tag=CONTROLLER value=10',
+    'D 19:13:21.0000000 GameState.DebugPrintPower() -         tag=ZONE value=PLAY',
+    'D 19:13:21.0000000 GameState.DebugPrintPower() -         tag=ZONE_POSITION value=1',
+    'D 19:13:21.0000000 GameState.DebugPrintPower() -         tag=TECH_LEVEL value=1',
+    'D 19:13:21.0000000 GameState.DebugPrintPower() -         tag=ATK value=3',
+    'D 19:13:21.0000000 GameState.DebugPrintPower() -         tag=HEALTH value=3',
+    'D 19:13:21.0000000 GameState.DebugPrintPower() -     FULL_ENTITY - Creating ID=503 CardID=BGS_119',
+    'D 19:13:21.0000000 GameState.DebugPrintPower() -         tag=CARDTYPE value=MINION',
+    'D 19:13:21.0000000 GameState.DebugPrintPower() -         tag=CONTROLLER value=10',
+    'D 19:13:21.0000000 GameState.DebugPrintPower() -         tag=ZONE value=PLAY',
+    'D 19:13:21.0000000 GameState.DebugPrintPower() -         tag=ZONE_POSITION value=2',
+    'D 19:13:21.0000000 GameState.DebugPrintPower() -         tag=TECH_LEVEL value=1',
+    'D 19:13:21.0000000 GameState.DebugPrintPower() -         tag=ATK value=2',
+    'D 19:13:21.0000000 GameState.DebugPrintPower() -         tag=HEALTH value=1',
+    'D 19:13:21.0000000 GameState.DebugPrintPower() -         tag=BACON_OVERRIDE_BG_COST value=1',
+    'D 19:13:21.0000000 GameState.DebugPrintPower() -         tag=CARD_ALTERNATE_COST value=1',
+    'D 19:13:21.0000000 GameState.DebugPrintPower() -     FULL_ENTITY - Creating ID=504 CardID=BG28_503',
+    'D 19:13:21.0000000 GameState.DebugPrintPower() -         tag=CARDTYPE value=BATTLEGROUND_SPELL',
+    'D 19:13:21.0000000 GameState.DebugPrintPower() -         tag=CONTROLLER value=10',
+    'D 19:13:21.0000000 GameState.DebugPrintPower() -         tag=ZONE value=PLAY',
+    'D 19:13:21.0000000 GameState.DebugPrintPower() -         tag=ZONE_POSITION value=3',
+    'D 19:13:21.0000000 GameState.DebugPrintPower() -         tag=COST value=2',
+  ]);
+
+  const snap1 = bg.snapshot();
+  assert.equal(snap1.shop[0]?.cost, 3);
+  assert.equal(snap1.shop[0]?.tier, 1);
+  assert.equal(snap1.shop[1]?.cost, 1);
+  assert.equal(snap1.shop[2]?.cost, 2);
+  assert.equal(snap1.hand[0]?.cost, undefined);
+  assert.equal(snap1.hand[0]?.tier, 6);
+
+  const board1 = renderBgBoard(snap1, true);
+  assert.match(board1, /\[1本·3币\]/);
+  assert.match(board1, /\[1本·1币\]/);
+  assert.match(board1, /\[酒馆法术·2币\]/);
+  assert.match(board1, /手牌\(1，均0币免费打出\).*\(6本\)/);
+  assert.doesNotMatch(board1, /\(6费\)/);
+  assert.doesNotMatch(board1, /还剩3回合！/);
+
+  // 3. 免费随从发现 vs 付费饰品/扭曲币抉择
+  bg.feed([
+    'D 19:14:00.0000000 GameState.DebugPrintPower() -     FULL_ENTITY - Creating ID=601 CardID=BG21_015',
+    'D 19:14:00.0000000 GameState.DebugPrintPower() -         tag=CARDTYPE value=MINION',
+    'D 19:14:00.0000000 GameState.DebugPrintPower() -         tag=TECH_LEVEL value=2',
+    'D 19:14:01.0000000 GameState.DebugPrintEntityChoices() - id=11 Player=测试玩家#1234 TaskList=3 ChoiceType=GENERAL',
+    'D 19:14:01.0000000 GameState.DebugPrintEntityChoices() -   Entities[0]=[entityName= id=601 zone=HAND zonePos=1 cardId=BG21_015 player=2]',
+    'D 19:14:01.0000000 GameState.DebugPrintPower() -     TAG_CHANGE Entity=GameEntity tag=STEP value=MAIN_ACTION',
+  ]);
+  const freeChoiceText = renderBgChoiceEvent(bg.snapshot());
+  assert.match(freeChoiceText, /\(2本·免费选\)/);
+  assert.doesNotMatch(freeChoiceText, /\(2币\)/);
+
+  bg.feed([
+    'D 19:15:00.0000000 GameState.DebugPrintPower() -     FULL_ENTITY - Creating ID=602 CardID=BG30_MagicItem_825',
+    'D 19:15:00.0000000 GameState.DebugPrintPower() -         tag=CARDTYPE value=BATTLEGROUND_TRINKET',
+    'D 19:15:00.0000000 GameState.DebugPrintPower() -         tag=COST value=3',
+    'D 19:15:00.1000000 GameState.DebugPrintPower() -     FULL_ENTITY - Creating ID=603 CardID=BG37_Giant_306',
+    'D 19:15:00.1000000 GameState.DebugPrintPower() -         tag=CARDTYPE value=MINION',
+    'D 19:15:00.1000000 GameState.DebugPrintPower() -         tag=CARD_ALTERNATE_COST value=5',
+    'D 19:15:00.1000000 GameState.DebugPrintPower() -         tag=BACON_OVERRIDE_BG_COST value=2',
+    'D 19:15:01.0000000 GameState.DebugPrintEntityChoices() - id=12 Player=测试玩家#1234 TaskList=4 ChoiceType=GENERAL',
+    'D 19:15:01.0000000 GameState.DebugPrintEntityChoices() -   Entities[0]=[entityName= id=602 zone=HAND zonePos=1 cardId=BG30_MagicItem_825 player=2]',
+    'D 19:15:01.0000000 GameState.DebugPrintEntityChoices() -   Entities[1]=[entityName= id=603 zone=HAND zonePos=2 cardId=BG37_Giant_306 player=2]',
+    'D 19:15:01.0000000 GameState.DebugPrintPower() -     TAG_CHANGE Entity=GameEntity tag=STEP value=MAIN_ACTION',
+  ]);
+  const paidChoiceText = renderBgChoiceEvent(bg.snapshot());
+  assert.match(paidChoiceText, /\(3币\)/);
+  assert.match(paidChoiceText, /\(2币\)/);
+  assert.doesNotMatch(paidChoiceText, /\(5币\)/);
+
+  // 4. 第 9 回合之后 BlackMarket 未进行时显示 已结束
+  bg.feed([
+    'D 19:20:00.0000000 GameState.DebugPrintPower() -     TAG_CHANGE Entity=GameEntity tag=TURN value=19',
+    'D 19:20:00.1000000 GameState.DebugPrintPower() -     TAG_CHANGE Entity=GameEntity tag=BOARD_VISUAL_STATE value=1',
+  ]);
+  const snap10 = bg.snapshot();
+  assert.equal(snap10.turn, 10);
+  assert.equal(snap10.seasonMechanics.personalSlots.find((s) => s.cardId === 'BG34_BlackMarket')?.statusText, '已结束');
+});
+
+test('战棋真机顺序：先切 BOARD_VISUAL_STATE=1 再递增 TURN 时战斗回合号不丢 1，且 BlackMarket 逐回合倒计时准确', () => {
+  const bg = new BattlegroundsEngine();
+  bg.reset('bg-round-blackmarket');
+  bg.feed([
+    ...sampleBgGameLines(),
+    'D 19:12:08.0000000 GameState.DebugPrintPower() -     TAG_CHANGE Entity=GameEntity tag=BACON_ALT_TAVERN_SYSTEM_ACTIVE value=1',
+    'D 19:12:08.0000000 GameState.DebugPrintPower() -     FULL_ENTITY - Creating ID=45 CardID=BG34_BlackMarket',
+    'D 19:12:08.0000000 GameState.DebugPrintPower() -         tag=CARDTYPE value=ENCHANTMENT',
+    'D 19:12:08.0000000 GameState.DebugPrintPower() -         tag=CONTROLLER value=2',
+    'D 19:12:08.0000000 GameState.DebugPrintPower() -         tag=ZONE value=PLAY',
+    'D 19:12:08.0000000 GameState.DebugPrintPower() -         tag=TAG_SCRIPT_DATA_NUM_1 value=5',
+    'D 19:12:21.0000000 GameState.DebugPrintPower() -     TAG_CHANGE Entity=测试玩家#1234 tag=HERO_ENTITY value=85',
+    'D 19:12:21.0000000 GameState.DebugPrintPower() -     TAG_CHANGE Entity=85 tag=ZONE value=PLAY',
+  ]);
+
+  const bmStatus = () => bg.snapshot().seasonMechanics.personalSlots.find((s) => s.cardId === 'BG34_BlackMarket')?.statusText;
+
+  // 第 7 回合（TURN=13） -> 还剩 2 回合
+  bg.feed(['D 19:16:00.0000000 GameState.DebugPrintPower() -     TAG_CHANGE Entity=GameEntity tag=TURN value=13']);
+  assert.equal(bmStatus(), '还剩 2 回合');
+
+  // 第 8 回合（TURN=15） -> 还剩 1 回合
+  bg.feed(['D 19:17:00.0000000 GameState.DebugPrintPower() -     TAG_CHANGE Entity=GameEntity tag=TURN value=15']);
+  assert.equal(bmStatus(), '还剩 1 回合');
+
+  // 第 9 回合（TURN=17）：未开启前 -> 本回合开启；进行中 -> 进行中（扭曲币 2）；退出后当回合即 已结束
+  bg.feed(['D 19:18:00.0000000 GameState.DebugPrintPower() -     TAG_CHANGE Entity=GameEntity tag=TURN value=17']);
+  assert.equal(bmStatus(), '本回合开启');
+
+  bg.feed([
+    'D 19:18:05.0000000 GameState.DebugPrintPower() -     TAG_CHANGE Entity=45 tag=BACON_ALT_TAVERN_IN_PROGRESS value=1',
+    'D 19:18:05.0000000 GameState.DebugPrintPower() -     TAG_CHANGE Entity=45 tag=BACON_ALT_TAVERN_COIN value=2',
+  ]);
+  assert.equal(bmStatus(), '进行中（扭曲币 2）');
+
+  bg.feed(['D 19:18:10.0000000 GameState.DebugPrintPower() -     TAG_CHANGE Entity=45 tag=BACON_ALT_TAVERN_IN_PROGRESS value=0']);
+  assert.equal(bmStatus(), '已结束');
+
+  // 进入第 9 回合战斗（TURN=18 -> BOARD_VISUAL_STATE=2 -> 先切回 BOARD_VISUAL_STATE=1，稍后才 TURN=19）
+  const combatEvs = bg.feed([
+    'D 19:18:30.0000000 GameState.DebugPrintPower() -     TAG_CHANGE Entity=GameEntity tag=TURN value=18',
+    'D 19:18:30.1000000 GameState.DebugPrintPower() -     TAG_CHANGE Entity=GameEntity tag=BOARD_VISUAL_STATE value=2',
+    'D 19:18:30.2000000 GameState.DebugPrintPower() -     FULL_ENTITY - Creating ID=700 CardID=BG22_HERO_000',
+    'D 19:18:30.2000000 GameState.DebugPrintPower() -         tag=CARDTYPE value=HERO',
+    'D 19:18:30.2000000 GameState.DebugPrintPower() -         tag=CONTROLLER value=10',
+    'D 19:18:30.2000000 GameState.DebugPrintPower() -         tag=ZONE value=PLAY',
+    'D 19:18:30.2000000 GameState.DebugPrintPower() -         tag=HEALTH value=30',
+    'D 19:18:30.3000000 GameState.DebugPrintPower() -     TAG_CHANGE Entity=700 tag=BACON_COMBAT_PHASE_HERO value=1',
+    'D 19:18:30.4000000 GameState.DebugPrintPower() -     FULL_ENTITY - Creating ID=701 CardID=BG32_860',
+    'D 19:18:30.4000000 GameState.DebugPrintPower() -         tag=CARDTYPE value=MINION',
+    'D 19:18:30.4000000 GameState.DebugPrintPower() -         tag=CONTROLLER value=10',
+    'D 19:18:30.4000000 GameState.DebugPrintPower() -         tag=ZONE value=PLAY',
+    'D 19:18:30.4000000 GameState.DebugPrintPower() -         tag=ZONE_POSITION value=1',
+    'D 19:18:30.4000000 GameState.DebugPrintPower() -         tag=ATK value=10',
+    'D 19:18:30.4000000 GameState.DebugPrintPower() -         tag=HEALTH value=10',
+    'D 19:18:31.0000000 GameState.DebugPrintPower() -     TAG_CHANGE Entity=GameEntity tag=STEP value=MAIN_START',
+    'D 19:18:32.0000000 GameState.DebugPrintPower() -     TAG_CHANGE Entity=GameEntity tag=BOARD_VISUAL_STATE value=1',
+    'D 19:18:32.5000000 GameState.DebugPrintPower() -     TAG_CHANGE Entity=GameEntity tag=TURN value=19',
+  ]);
+  const cEv = combatEvs.find((e) => e.kind === 'combat');
+  assert.ok(cEv, '应产生战斗结算事件');
+  assert.match(cEv.text, /第 9 回合战斗结束/, '战斗回合号应为 9 而非 8');
+  assert.equal(bg.snapshot().opponentHistory['塔维什·雷矛']?.lastMetTurn, 9);
+  assert.equal(bmStatus(), '已结束');
 });

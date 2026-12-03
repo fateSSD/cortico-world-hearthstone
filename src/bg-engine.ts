@@ -50,6 +50,7 @@ export interface BgCardItem {
   cardId: string;
   name: string;
   cost?: number;
+  tier?: number;
   cardType: string;
   textMissing?: boolean;
 }
@@ -78,6 +79,7 @@ export interface BgSeasonMechanics {
       cardId: string;
       name: string;
       cost?: number;
+      tier?: number;
       summary: string;
       textMissing?: boolean;
     }>;
@@ -249,6 +251,8 @@ export class BattlegroundsEngine {
   private currentCombatOppTier: number | undefined;
   private currentCombatOppHealth: number | undefined;
   private combatCapturedThisRound = false;
+  private combatRoundTurn = 0;
+  private seenBlackMarketTurn9 = false;
   private hpBeforeCombat = 0;
 
   private announcedHeroSelect = false;
@@ -291,6 +295,8 @@ export class BattlegroundsEngine {
     this.currentCombatOppTier = undefined;
     this.currentCombatOppHealth = undefined;
     this.combatCapturedThisRound = false;
+    this.combatRoundTurn = 0;
+    this.seenBlackMarketTurn9 = false;
     this.hpBeforeCombat = 0;
     this.announcedHeroSelect = false;
     this.announcedRecruitRounds.clear();
@@ -739,6 +745,7 @@ export class BattlegroundsEngine {
         this.phase = 'COMBAT';
         this.activeChoice = null;
         this.combatCapturedThisRound = false;
+        this.combatRoundTurn = this.roundTurn;
         this.currentCombatOppEntityId = null;
         this.currentCombatOppName = '';
         this.currentCombatOppTier = undefined;
@@ -780,6 +787,10 @@ export class BattlegroundsEngine {
     if (tag === 'STATE' && val === 'COMPLETE') {
       this.gameComplete = true;
       this.finalizeGameOver();
+    }
+
+    if (tag === 'BACON_ALT_TAVERN_IN_PROGRESS' && val === '1' && this.roundTurn >= 9) {
+      this.seenBlackMarketTurn9 = true;
     }
   }
 
@@ -824,6 +835,9 @@ export class BattlegroundsEngine {
     const prevZone = ent.tags.ZONE;
     const prevCompleted = ent.tags.QUEST_COMPLETED;
     ent.tags[tag] = val;
+    if (ent.cardId === 'BG34_BlackMarket' && tag === 'BACON_ALT_TAVERN_IN_PROGRESS' && val === '1' && this.roundTurn >= 9) {
+      this.seenBlackMarketTurn9 = true;
+    }
 
     const subsetTribe = val === '1' ? BACON_SUBSET_TO_TRIBE[tag] : undefined;
     if (
@@ -1029,7 +1043,7 @@ export class BattlegroundsEngine {
     this.combatCapturedThisRound = true;
     this.opponentHistory[this.currentCombatOppName] = {
       heroName: this.currentCombatOppName,
-      lastMetTurn: this.roundTurn,
+      lastMetTurn: this.combatRoundTurn > 0 ? this.combatRoundTurn : this.roundTurn,
       tavernTier: this.currentCombatOppTier,
       health: this.currentCombatOppHealth,
       board: oppBoard,
@@ -1040,7 +1054,10 @@ export class BattlegroundsEngine {
     if (!this.combatCapturedThisRound) {
       this.captureCombatOpponentBoard();
     }
-    const round = this.roundTurn > 1 ? this.roundTurn - 1 : Math.max(1, this.roundTurn);
+    const round = this.combatRoundTurn > 0
+      ? this.combatRoundTurn
+      : (this.roundTurn > 1 ? this.roundTurn - 1 : Math.max(1, this.roundTurn));
+    this.combatRoundTurn = 0;
     if (this.announcedCombatRounds.has(round)) return;
     this.announcedCombatRounds.add(round);
 
@@ -1138,9 +1155,33 @@ export class BattlegroundsEngine {
         .replace(/\{progress\}/g, String(progress))
         .replace(/\{total\}/g, String(total));
     }
-    if (rule.inProgressTag && numTag(ent.tags, rule.inProgressTag, 0) > 0 && rule.inProgressTemplate) {
-      const coin = rule.coinTag ? numTag(ent.tags, rule.coinTag, 0) : 0;
+    const inProg = (rule.inProgressTag && numTag(ent.tags, rule.inProgressTag, 0) > 0)
+      || (ent.cardId === 'BG34_BlackMarket' && this.gameTags.BACON_ALT_TAVERN_IN_PROGRESS === '1');
+    if (inProg && rule.inProgressTemplate) {
+      if (ent.cardId === 'BG34_BlackMarket' && this.roundTurn >= 9) {
+        this.seenBlackMarketTurn9 = true;
+      }
+      const entCoin = rule.coinTag ? numTag(ent.tags, rule.coinTag, -1) : -1;
+      const playerCoin = rule.coinTag ? numTag(this.getLocalPlayer()?.tags ?? {}, rule.coinTag, 0) : 0;
+      const coin = entCoin >= 0 ? entCoin : playerCoin;
       return rule.inProgressTemplate.replace(/\{coin\}/g, String(coin));
+    }
+    if (ent.cardId === 'BG34_BlackMarket') {
+      if (this.roundTurn > 9 || (this.roundTurn === 9 && this.seenBlackMarketTurn9)) {
+        return '已结束';
+      }
+      if (this.roundTurn >= 1 && this.roundTurn < 6) {
+        return `还剩 ${6 - this.roundTurn} 回合`;
+      }
+      if (this.roundTurn === 6) {
+        return '还剩 3 回合';
+      }
+      if (this.roundTurn > 6 && this.roundTurn < 9) {
+        return `还剩 ${9 - this.roundTurn} 回合`;
+      }
+      if (this.roundTurn === 9) {
+        return '本回合开启';
+      }
     }
     if (rule.inPlayStatus && ent.tags.ZONE === 'PLAY') {
       return rule.inPlayStatus;
@@ -1174,7 +1215,8 @@ export class BattlegroundsEngine {
     this.announcedMilestones.add(slotKey);
     const catalog = ent.cardId ? lookupBgOrShared(ent.cardId) : null;
     const name = ent.name || catalog?.name || ent.cardId;
-    const summary = catalog?.text ? `（${catalog.text}）` : '（本地卡库未收录词条）';
+    const cleanedText = catalog?.text ? stripStaticCounter(catalog.text) : '';
+    const summary = cleanedText ? `（${cleanedText}）` : '（本地卡库未收录词条）';
     this.pendingEvents.push({
       kind: 'mechanic_milestone',
       type: 'hearthstone.bg.mechanic_milestone',
@@ -1262,11 +1304,14 @@ export class BattlegroundsEngine {
         if (e.tags.CONTROLLER !== localPid || e.tags.ZONE !== 'HAND') continue;
         if (e.tags.CARDTYPE === 'HERO') continue;
         const catalog = e.cardId ? lookupBgOrShared(e.cardId) : null;
+        const isMinion = e.tags.CARDTYPE === 'MINION' || catalog?.rawType === 'MINION';
+        const techTier = isMinion ? (numTag(e.tags, 'TECH_LEVEL', 0) || catalog?.tierOrCost || 0) : 0;
         hand.push({
           entityId: e.id,
           cardId: e.cardId,
           name: e.name || catalog?.name || '未知卡牌',
-          cost: numTag(e.tags, 'COST', -1) >= 0 ? numTag(e.tags, 'COST', 0) : catalog?.tierOrCost,
+          cost: undefined,
+          tier: techTier > 0 ? techTier : undefined,
           cardType: catalog?.cardType || e.tags.CARDTYPE || '卡牌',
           textMissing: e.cardId ? !catalog?.text : undefined,
         });
@@ -1285,16 +1330,24 @@ export class BattlegroundsEngine {
         if (numTag(e.tags, 'FROZEN', 0) > 0) isFrozen = true;
         const catalog = e.cardId ? lookupBgOrShared(e.cardId) : null;
         const isSpell = e.tags.CARDTYPE === 'BATTLEGROUND_SPELL';
+        const techTier = numTag(e.tags, 'TECH_LEVEL', 0) || (!isSpell ? (catalog?.tierOrCost ?? 0) : 0);
         const statsSuffix = !isSpell && numTag(e.tags, 'ATK', -1) >= 0
           ? ` ${numTag(e.tags, 'ATK', 0)}/${Math.max(0, numTag(e.tags, 'HEALTH', 0) - numTag(e.tags, 'DAMAGE', 0))}`
           : '';
+        const overrideCost = numTag(e.tags, 'BACON_OVERRIDE_BG_COST', 0);
+        let cost: number;
+        if (isSpell) {
+          cost = overrideCost > 0 ? overrideCost : numTag(e.tags, 'COST', catalog?.tierOrCost ?? 0);
+        } else {
+          const explicitCost = numTag(e.tags, 'COST', -1);
+          cost = overrideCost > 0 ? overrideCost : explicitCost >= 0 ? explicitCost : 3;
+        }
         shop.push({
           entityId: e.id,
           cardId: e.cardId,
           name: `${e.name || catalog?.name || '未知商品'}${statsSuffix}`,
-          cost: isSpell
-            ? numTag(e.tags, 'COST', catalog?.tierOrCost ?? 0)
-            : (numTag(e.tags, 'TECH_LEVEL', 0) || catalog?.tierOrCost || 3),
+          cost,
+          tier: techTier > 0 ? techTier : undefined,
           cardType: isSpell ? '酒馆法术' : '随从',
           textMissing: e.cardId ? !catalog?.text : undefined,
         });
@@ -1360,10 +1413,12 @@ export class BattlegroundsEngine {
         if (seenGlobal.has(e.cardId)) continue;
         seenGlobal.add(e.cardId);
         const cat = lookupBgOrShared(e.cardId);
+        const rawSummary = cat?.text || rule.defaultSummary || '';
+        const summary = rawSummary ? stripStaticCounter(rawSummary) : '本地卡库未收录词条描述';
         globalRules.push({
           cardId: e.cardId,
           name: e.name || cat?.name || rule.defaultName || e.cardId,
-          summary: cat?.text || rule.defaultSummary || '本地卡库未收录词条描述',
+          summary,
           textMissing: !(cat?.text || rule.defaultSummary),
         });
       }
@@ -1373,10 +1428,12 @@ export class BattlegroundsEngine {
         if (!seenGlobal.has(cardId)) {
           seenGlobal.add(cardId);
           const cat = lookupBgOrShared(cardId);
+          const rawSummary = cat?.text || rule.defaultSummary || '';
+          const summary = rawSummary ? stripStaticCounter(rawSummary) : '本地卡库未收录词条描述';
           globalRules.push({
             cardId,
             name: cat?.name || rule.defaultName || cardId,
-            summary: cat?.text || rule.defaultSummary || '本地卡库未收录词条描述',
+            summary,
             textMissing: !(cat?.text || rule.defaultSummary),
           });
         }
@@ -1392,13 +1449,14 @@ export class BattlegroundsEngine {
         if (!rule) continue;
         const cat = e.cardId ? lookupBgOrShared(e.cardId) : null;
         const name = e.name || cat?.name || e.cardId;
+        const rawSummary = cat?.text ? stripStaticCounter(cat.text) : '';
         personalSlots.push({
           slotId: String(e.id),
           category: rule.category,
           cardId: e.cardId,
           name,
           statusText: this.renderPersonalSlotStatus(e, rule),
-          summary: cat?.text || undefined,
+          summary: rawSummary || undefined,
           textMissing: !cat?.text,
         });
       }
@@ -1443,12 +1501,25 @@ export class BattlegroundsEngine {
           const ent = this.entities.get(id);
           const cardId = ent?.cardId ?? '';
           const cat = cardId ? lookupBgOrShared(cardId) : null;
-          const cost = ent ? numTag(ent.tags, 'COST', -1) : -1;
+          const rawType = ent?.tags.CARDTYPE || cat?.rawType || '';
+          const isTrinket = rawType === 'BATTLEGROUND_TRINKET';
+          const overrideCost = ent ? numTag(ent.tags, 'BACON_OVERRIDE_BG_COST', 0) : 0;
+          const altCurrency = ent ? numTag(ent.tags, 'CARD_ALTERNATE_COST', 0) : 0;
+          const explicitCost = ent ? numTag(ent.tags, 'COST', -1) : -1;
+          const cost = overrideCost > 0
+            ? overrideCost
+            : (isTrinket || altCurrency > 0)
+              ? (explicitCost >= 0 ? explicitCost : cat?.tierOrCost)
+              : undefined;
+          const isMinion = rawType === 'MINION';
+          const techTier = isMinion ? ((ent ? numTag(ent.tags, 'TECH_LEVEL', 0) : 0) || cat?.tierOrCost || 0) : 0;
+          const cleanedSummary = cat?.text ? stripStaticCounter(cat.text) : '';
           return {
             cardId,
             name: ent?.name || cat?.name || cardId || `实体#${id}`,
-            cost: cost >= 0 ? cost : cat?.tierOrCost,
-            summary: cat?.text || '本地卡库未收录词条描述',
+            cost,
+            tier: techTier > 0 ? techTier : undefined,
+            summary: cleanedSummary || '本地卡库未收录词条描述',
             textMissing: !cat?.text,
           };
         }),
@@ -1461,6 +1532,10 @@ export class BattlegroundsEngine {
       activeChoice,
     };
   }
+}
+
+function stripStaticCounter(text: string): string {
+  return text.replace(/[（(]\s*还剩\s*\d+\s*回合[！!]?\s*[）)]/g, '').trim();
 }
 
 export function coalesceBgDeferredEvents(events: BgEngineEvent[]): BgEngineEvent[] {
@@ -1517,10 +1592,13 @@ export function renderBgBoard(state: BgBoardState, includeShop = true): string {
   }
 
   lines.push(`场面(${state.board.length}/7)：${state.board.length ? state.board.map(formatMinionLine).join(' | ') : '空场'}`);
-  lines.push(`手牌(${state.hand.length})：${state.hand.length ? state.hand.map((c) => `${c.name}${c.cost !== undefined ? `(${c.cost}费)` : ''}${c.textMissing ? '[未收录]' : ''}`).join('、') : '空'}`);
+  lines.push(`手牌(${state.hand.length}${state.hand.length ? '，均0币免费打出' : ''})：${state.hand.length ? state.hand.map((c) => `${c.name}${c.tier ? `(${c.tier}本)` : ''}${c.textMissing ? '[未收录]' : ''}`).join('、') : '空'}`);
 
   if (includeShop) {
-    lines.push(`商店(${state.shop.length})：${state.shop.length ? state.shop.map((c) => `${c.name}[${c.cardType}${c.cost !== undefined ? `·${c.cost}币` : ''}]${c.textMissing ? '(未收录)' : ''}`).join(' | ') : (state.phase === 'RECRUIT' ? '空' : '非招募阶段不可见')}`);
+    lines.push(`商店(${state.shop.length})：${state.shop.length ? state.shop.map((c) => {
+      const label = c.cardType === '酒馆法术' ? '酒馆法术' : (c.tier ? `${c.tier}本` : c.cardType);
+      return `${c.name}[${label}${c.cost !== undefined ? `·${c.cost}币` : ''}]${c.textMissing ? '(未收录)' : ''}`;
+    }).join(' | ') : (state.phase === 'RECRUIT' ? '空' : '非招募阶段不可见')}`);
   }
 
   if (state.nextOpponent) {
@@ -1545,7 +1623,10 @@ export function renderBgRecruitEvent(state: BgBoardState): string {
 export function renderBgChoiceEvent(state: BgBoardState): string {
   const ch = state.seasonMechanics.activeChoice;
   if (!ch) return renderBgBoard(state, false);
-  const opts = ch.options.map((o, i) => `${i + 1}. ${o.name}${o.cost !== undefined ? `(${o.cost}币)` : ''}：${o.textMissing ? '本地卡库未收录该词条描述' : o.summary}`).join('\n');
+  const opts = ch.options.map((o, i) => {
+    const tag = o.cost !== undefined ? `(${o.cost}币)` : o.tier !== undefined ? `(${o.tier}本·免费选)` : '(免费选)';
+    return `${i + 1}. ${o.name}${tag}：${o.textMissing ? '本地卡库未收录该词条描述' : o.summary}`;
+  }).join('\n');
   return `酒馆战棋第 ${state.turn} 回合触发【${ch.title}】（当前剩余金币 ${state.tavern.goldCurrent}/${state.tavern.goldMax}，酒馆 ${state.tavern.tier} 本）：\n${opts}`;
 }
 
