@@ -1800,6 +1800,7 @@ export class HearthstoneWorld implements World {
    * 没给「现在该写了」；反过来天天催，又会攒出一堆「打完了」。
    */
   private reviewPrompt(snapshot: GameSnapshot): string {
+    if (this.cfg.diaryEnabled === false) return '';
     if (snapshot.result !== 'lost') return '';
     return '\n（这局输了。要是有值得记的，用 `hearthstone_diary` 写一句为什么 —— 没什么可说就别写，凑数的日记比空的好不了。）';
   }
@@ -1848,6 +1849,7 @@ export class HearthstoneWorld implements World {
    * 失败只写日志：日记是旁路，不能影响陪打。
    */
   private writeDiary(entry: GameLogEntry): void {
+    if (this.cfg.diaryEnabled === false) return;
     const log = entry.turnLog ?? [];
     const decided = log.filter((d) => d.agreed === true || d.agreed === false);
     const splits = log
@@ -1879,6 +1881,9 @@ export class HearthstoneWorld implements World {
    * 回执里报了「第几条」——她因此知道这份东西在累积，而不是说完就散了。
    */
   private diaryReceipt(args: Record<string, unknown>): string {
+    if (this.cfg.diaryEnabled === false) {
+      return '炉石复盘日记已在设置中关闭，暂不写入新日记（可在设置中重新打开「启用复盘日记」）。';
+    }
     const text = String(args?.text ?? '').trim();
     if (!text) return '没写内容。这里要记的是「为什么」，不是「打完了」。';
     // 工具描述里写了 120 字，但模型不总会守。超了不拒收 —— 拒收等于什么都不记。

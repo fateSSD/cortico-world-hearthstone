@@ -89,6 +89,8 @@ export interface HearthstoneConfigSection extends WorldSection {
 
   /* ---------- 日记 ---------- */
 
+  /** 是否启用炉石复盘日记（默认开；关闭后不再自动写复盘日记、也不再催她记感想，避免与其他插件日记重叠）。 */
+  diaryEnabled: boolean;
   /**
    * 复盘日记存哪。留空 = 数据目录下的 `hearthstone-diary/`。
    *
@@ -120,6 +122,7 @@ export const HEARTHSTONE_DEFAULTS = (): HearthstoneConfigSection => ({
   llmAdvice: false,
   llmModel: 'deepseek-chat',
   llmBaseUrl: 'https://api.deepseek.com',
+  diaryEnabled: true,
   diaryDir: '',
   cardCatalogMetaUrl: '',
 });
@@ -246,6 +249,13 @@ export function hearthstoneConfigGroups(): ConfigGroup[] {
         title: '复盘日记',
         description: '她每局打完会写一篇：这把发生了什么、为什么赢或输、赢在哪输在哪。',
         properties: {
+          'worlds.hearthstone.diaryEnabled': {
+            type: 'boolean',
+            title: '启用复盘日记',
+            description: '关闭后对局结束不再自动写复盘日记，也不再提醒她调 hearthstone_diary（装了多个带日记功能的插件时可按需关闭防重叠；已有日记仍可读）。',
+            default: true,
+            'x-hot': true,
+          },
           'worlds.hearthstone.diaryDir': {
             type: 'string',
             title: '日记存哪（留空=数据目录）',
