@@ -870,6 +870,8 @@ export class PowerLogParser {
     // FULL_ENTITY - Creating ID=123 CardID=XXX
     if ((m = /^FULL_ENTITY - Creating ID=(\d+)(?: CardID=(\S*))?/.exec(text))) {
       const id = Number(m[1]);
+      // Rewind(回溯时间线) 触发 RESET_GAME 后服务器会回收复用旧实体 ID，Creating 必须清空旧实体重建
+      this.entities.delete(id);
       const entity = this.ensure(id);
       if (m[2]) entity.cardId = m[2];
       this.current = id;
@@ -954,6 +956,19 @@ export class PowerLogParser {
     if (body.startsWith('GameType=')) this.gameMeta.gameType = body.slice('GameType='.length).trim();
     else if (body.startsWith('FormatType=')) this.gameMeta.formatType = body.slice('FormatType='.length).trim();
     else if (body.startsWith('ScenarioID=')) this.gameMeta.scenarioId = num(body.slice('ScenarioID='.length).trim(), 0);
+    else {
+      const pm = /^PlayerID=(\d+),\s*PlayerName=(.+)$/.exec(body);
+      if (pm) {
+        const pid = Number(pm[1]);
+        const pname = pm[2].trim();
+        if ((pid === 1 || pid === 2) && pname && pname !== 'UNKNOWN HUMAN PLAYER' && !isLocalPlaceholder(pname)) {
+          this.nameToPlayer.set(pname, pid);
+          if (this.firstPlayerId !== null && pid === this.firstPlayerId && this.firstName === null) {
+            this.firstName = pname;
+          }
+        }
+      }
+    }
   }
 
   /**
@@ -981,7 +996,11 @@ export class PowerLogParser {
     const name = m[1];
     if (this.nameToPlayer.has(name)) return;
 
-    if (this.firstPlayerId !== null && this.firstName === null) {
+    if (
+      this.firstPlayerId !== null
+      && this.firstName === null
+      && ![...this.nameToPlayer.values()].includes(this.firstPlayerId)
+    ) {
       this.firstName = name;
       this.nameToPlayer.set(name, this.firstPlayerId);
       return;
@@ -1017,7 +1036,11 @@ export class PowerLogParser {
     // 「现在轮到谁」是数字形式和名字形式唯一会同时出现的东西 —— 拿它把名字钉到 playerId 上。
     // 开局那一次最干净:数字形式刚刚给出 firstPlayerId,跟着来的第一个 CURRENT_PLAYER=1 就是那个名字。
     if (tagName === 'CURRENT_PLAYER' && value === '1' && !this.nameToPlayer.has(key)) {
-      if (this.firstName === null && this.firstPlayerId !== null) {
+      if (
+        this.firstName === null
+        && this.firstPlayerId !== null
+        && ![...this.nameToPlayer.values()].includes(this.firstPlayerId)
+      ) {
         this.firstName = key;
         this.nameToPlayer.set(key, this.firstPlayerId);
       } else if (this.nameToPlayer.size === 1) {
@@ -1188,7 +1211,11 @@ export class PowerLogParser {
       // 而换牌阶段 CURRENT_PLAYER 未必先到 —— 于是「我先手/对手先手」经常说反。
       const on = num(value, 0) === 1;
       const owner = this.playerIdOf(id);
-      if (on && owner !== null) this.firstPlayerId = owner;
+      if (on && owner !== null) {
+        this.firstPlayerId = owner;
+        const alreadyBound = [...this.nameToPlayer.entries()].find(([, pid]) => pid === owner)?.[0] ?? null;
+        if (alreadyBound) this.firstName = alreadyBound;
+      }
       return;
     }
     if (rawName === 'CURRENT_PLAYER') {
@@ -1205,8 +1232,12 @@ export class PowerLogParser {
         // 第一次出现「谁先动」:这一刻数字和名字会同时给出,是绑定名字↔playerId 的唯一机会
         if (this.firstPlayerId === null && this.firstName === null) {
           this.firstPlayerId = owner;
-          // 名字先到过(旁路扫到但那时还不知道 playerId):现在补绑
-          if (this.pendingName !== null) {
+          const alreadyBound = [...this.nameToPlayer.entries()].find(([, pid]) => pid === owner)?.[0] ?? null;
+          if (alreadyBound) {
+            this.firstName = alreadyBound;
+            this.pendingName = null;
+          } else if (this.pendingName !== null) {
+            // 名字先到过(旁路扫到但那时还不知道 playerId):现在补绑
             this.firstName = this.pendingName;
             this.nameToPlayer.set(this.pendingName, owner);
             this.pendingName = null;

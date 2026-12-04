@@ -479,3 +479,114 @@ test('P0/P1/P2/DUO 回归：战棋点「这局你来打」不崩且面板不残�
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('ModeRouter 传统对战先手/后手名字绑定不颠倒（含 PowerTaskList 先手名 + 无 PowerTaskList 兜底）', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'hs-router-names-'));
+  const nowRef = { t: 1_700_000_000_000 };
+  try {
+    for (const withPtl of [true, false]) {
+      const { world } = makeWorldWithSink(dir, nowRef);
+      const secondPlayerGame = [
+        'D 21:00:34.6800000 GameState.DebugPrintPower() - CREATE_GAME',
+        'D 21:00:34.6800000 GameState.DebugPrintPower() -     GameEntity EntityID=1',
+        'D 21:00:34.6800000 GameState.DebugPrintPower() -         tag=TURN value=1',
+        'D 21:00:34.6800000 GameState.DebugPrintPower() -     Player EntityID=2 PlayerID=1 GameAccountId=[hi=1 lo=1]',
+        'D 21:00:34.6800000 GameState.DebugPrintPower() -         tag=HERO_ENTITY value=64',
+        'D 21:00:34.6800000 GameState.DebugPrintPower() -     Player EntityID=3 PlayerID=2 GameAccountId=[hi=1 lo=2]',
+        'D 21:00:34.6800000 GameState.DebugPrintPower() -         tag=HERO_ENTITY value=66',
+        'D 21:00:34.6800000 GameState.DebugPrintPower() -     FULL_ENTITY - Creating ID=64 CardID=HERO_01',
+        'D 21:00:34.6800000 GameState.DebugPrintPower() -         tag=CARDTYPE value=HERO',
+        'D 21:00:34.6800000 GameState.DebugPrintPower() -         tag=CONTROLLER value=1',
+        'D 21:00:34.6800000 GameState.DebugPrintPower() -         tag=ZONE value=PLAY',
+        'D 21:00:34.6800000 GameState.DebugPrintPower() -         tag=HEALTH value=30',
+        'D 21:00:34.6800000 GameState.DebugPrintPower() -     FULL_ENTITY - Creating ID=66 CardID=HERO_03',
+        'D 21:00:34.6800000 GameState.DebugPrintPower() -         tag=CARDTYPE value=HERO',
+        'D 21:00:34.6800000 GameState.DebugPrintPower() -         tag=CONTROLLER value=2',
+        'D 21:00:34.6800000 GameState.DebugPrintPower() -         tag=ZONE value=PLAY',
+        'D 21:00:34.6800000 GameState.DebugPrintPower() -         tag=HEALTH value=30',
+        'D 21:00:34.6800000 GameState.DebugPrintPower() -     TAG_CHANGE Entity=2 tag=CURRENT_PLAYER value=1',
+        'D 21:00:34.6800000 GameState.DebugPrintPower() -     TAG_CHANGE Entity=2 tag=FIRST_PLAYER value=1',
+        'D 21:00:34.6800000 GameState.DebugPrintGame() - GameType=GT_UNDERGROUND_ARENA',
+        'D 21:00:34.6800000 GameState.DebugPrintGame() - PlayerID=1, PlayerName=UNKNOWN HUMAN PLAYER',
+        'D 21:00:34.6800000 GameState.DebugPrintGame() - PlayerID=2, PlayerName=本地我方#51151',
+        // 起手手牌在 Player 2（且后手至少 4 张）
+        'D 21:00:35.0000000 GameState.DebugPrintPower() -     FULL_ENTITY - Creating ID=11 CardID=CS2_029',
+        'D 21:00:35.0000000 GameState.DebugPrintPower() -         tag=CONTROLLER value=2',
+        'D 21:00:35.0000000 GameState.DebugPrintPower() -         tag=ZONE value=HAND',
+        'D 21:00:35.0000000 GameState.DebugPrintPower() -     FULL_ENTITY - Creating ID=12 CardID=CS2_024',
+        'D 21:00:35.0000000 GameState.DebugPrintPower() -         tag=CONTROLLER value=2',
+        'D 21:00:35.0000000 GameState.DebugPrintPower() -         tag=ZONE value=HAND',
+        'D 21:00:35.0000000 GameState.DebugPrintPower() -     FULL_ENTITY - Creating ID=13 CardID=GAME_005',
+        'D 21:00:35.0000000 GameState.DebugPrintPower() -         tag=CONTROLLER value=2',
+        'D 21:00:35.0000000 GameState.DebugPrintPower() -         tag=ZONE value=HAND',
+        ...(withPtl ? [
+          'D 21:00:38.0000000 PowerTaskList.DebugPrintPower() -     TAG_CHANGE Entity=对手先手#51434 tag=CURRENT_PLAYER value=1',
+          'D 21:00:38.0000000 PowerTaskList.DebugPrintPower() -     TAG_CHANGE Entity=对手先手#51434 tag=FIRST_PLAYER value=1',
+        ] : []),
+        'D 21:01:03.0000000 GameState.DebugPrintPower() - TAG_CHANGE Entity=GameEntity tag=STEP value=MAIN_ACTION',
+      ];
+      world.onLines(secondPlayerGame, false);
+      await world.chain;
+      assert.equal(world.router.state, 'ACTIVE_CONSTRUCTED');
+      assert.equal(world.constructed.snapshot()?.isMyTurn, false, `withPtl=${withPtl}: 对手先手第1回合不能判成我的回合`);
+
+      // 第2回合：轮到本地我方（偶数回合）
+      world.onLines([
+        'D 21:01:19.0000000 GameState.DebugPrintPower() -     TAG_CHANGE Entity=对手先手#51434 tag=CURRENT_PLAYER value=0',
+        'D 21:01:19.0000000 GameState.DebugPrintPower() -     TAG_CHANGE Entity=本地我方#51151 tag=CURRENT_PLAYER value=1',
+        'D 21:01:19.0000000 GameState.DebugPrintPower() -     TAG_CHANGE Entity=GameEntity tag=TURN value=2',
+        'D 21:01:19.0000000 GameState.DebugPrintPower() -     TAG_CHANGE Entity=本地我方#51151 tag=RESOURCES value=1',
+        'D 21:01:19.0000000 GameState.DebugPrintPower() - TAG_CHANGE Entity=GameEntity tag=STEP value=MAIN_ACTION',
+      ], false);
+      await world.chain;
+      assert.equal(world.constructed.snapshot()?.turn, 2);
+      assert.equal(world.constructed.snapshot()?.isMyTurn, true, `withPtl=${withPtl}: 第2回合必须是我的回合`);
+
+      // 第3回合：轮回对手（奇数回合）
+      world.onLines([
+        'D 21:01:25.0000000 GameState.DebugPrintPower() -     TAG_CHANGE Entity=本地我方#51151 tag=CURRENT_PLAYER value=0',
+        'D 21:01:25.0000000 GameState.DebugPrintPower() -     TAG_CHANGE Entity=对手先手#51434 tag=CURRENT_PLAYER value=1',
+        'D 21:01:25.0000000 GameState.DebugPrintPower() -     TAG_CHANGE Entity=GameEntity tag=TURN value=3',
+      ], false);
+      await world.chain;
+      assert.equal(world.constructed.snapshot()?.isMyTurn, false, `withPtl=${withPtl}: 第3回合必须是对手回合`);
+
+      // 本地投降认负，绝不能反报成 won
+      world.onLines([
+        'D 21:02:00.0000000 GameState.DebugPrintPower() - TAG_CHANGE Entity=本地我方#51151 tag=PLAYSTATE value=CONCEDED',
+        'D 21:02:00.0000000 GameState.DebugPrintPower() - TAG_CHANGE Entity=对手先手#51434 tag=PLAYSTATE value=WON',
+        'D 21:02:00.0000000 GameState.DebugPrintPower() - TAG_CHANGE Entity=本地我方#51151 tag=PLAYSTATE value=LOST',
+        'D 21:02:00.0000000 GameState.DebugPrintPower() - TAG_CHANGE Entity=GameEntity tag=STATE value=COMPLETE',
+      ], false);
+      await world.chain;
+      assert.equal(world.constructed.snapshot()?.result, 'lost', `withPtl=${withPtl}: 本地投降必须判 lost`);
+    }
+
+    // 再验本地先手局（PlayerID=2 且 Entity=3 FIRST_PLAYER=1）
+    const { world: wFirst } = makeWorldWithSink(dir, nowRef);
+    wFirst.onLines([
+      'D 21:05:00.0000000 GameState.DebugPrintPower() - CREATE_GAME',
+      'D 21:05:00.0000000 GameState.DebugPrintPower() -     GameEntity EntityID=1',
+      'D 21:05:00.0000000 GameState.DebugPrintPower() -         tag=TURN value=1',
+      'D 21:05:00.0000000 GameState.DebugPrintPower() -     Player EntityID=2 PlayerID=1 GameAccountId=[hi=1 lo=1]',
+      'D 21:05:00.0000000 GameState.DebugPrintPower() -     Player EntityID=3 PlayerID=2 GameAccountId=[hi=1 lo=2]',
+      'D 21:05:00.0000000 GameState.DebugPrintPower() -     TAG_CHANGE Entity=3 tag=CURRENT_PLAYER value=1',
+      'D 21:05:00.0000000 GameState.DebugPrintPower() -     TAG_CHANGE Entity=3 tag=FIRST_PLAYER value=1',
+      'D 21:05:00.0000000 GameState.DebugPrintGame() - GameType=GT_RANKED',
+      'D 21:05:00.0000000 GameState.DebugPrintGame() - PlayerID=1, PlayerName=UNKNOWN HUMAN PLAYER',
+      'D 21:05:00.0000000 GameState.DebugPrintGame() - PlayerID=2, PlayerName=本地我方#51151',
+      'D 21:05:00.0000000 GameState.DebugPrintPower() -     FULL_ENTITY - Creating ID=11 CardID=CS2_029',
+      'D 21:05:00.0000000 GameState.DebugPrintPower() -         tag=CONTROLLER value=2',
+      'D 21:05:00.0000000 GameState.DebugPrintPower() -         tag=ZONE value=HAND',
+      'D 21:05:00.0000000 GameState.DebugPrintPower() -     FULL_ENTITY - Creating ID=12 CardID=CS2_024',
+      'D 21:05:00.0000000 GameState.DebugPrintPower() -         tag=CONTROLLER value=2',
+      'D 21:05:00.0000000 GameState.DebugPrintPower() -         tag=ZONE value=HAND',
+      'D 21:05:01.0000000 PowerTaskList.DebugPrintPower() -     TAG_CHANGE Entity=本地我方#51151 tag=CURRENT_PLAYER value=1',
+      'D 21:05:02.0000000 GameState.DebugPrintPower() - TAG_CHANGE Entity=GameEntity tag=STEP value=MAIN_ACTION',
+    ], false);
+    await wFirst.chain;
+    assert.equal(wFirst.constructed.snapshot()?.isMyTurn, true, '本地先手第1回合必须是我的回合');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

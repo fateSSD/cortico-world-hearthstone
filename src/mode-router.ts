@@ -96,6 +96,7 @@ const GAME_TYPE_RE = /GameState\.DebugPrintGame\(\) - GameType=(\S+)/;
 const GAME_COMPLETE_RE = /GameState\.DebugPrintPower\(\) - .*TAG_CHANGE Entity=GameEntity tag=STATE value=COMPLETE\b/;
 const STEP_GAMEOVER_RE = /GameState\.DebugPrintPower\(\) - .*TAG_CHANGE Entity=GameEntity tag=STEP value=FINAL_GAMEOVER\b/;
 const GS_LINE_RE = /^[A-Z] \d{2}:\d{2}:\d{2}\.\d+\s+GameState\./;
+const PTL_NAME_BIND_RE = /PowerTaskList\.DebugPrintPower\(\)\s*-\s*.*TAG_CHANGE Entity=\S*#\d+\s+tag=(?:CURRENT_PLAYER|FIRST_PLAYER) value=1\s*$/;
 const GS_ACTIVE_CONTENT_RE = /GameState\.DebugPrintPower\(\) - .*(?:FULL_ENTITY|SHOW_ENTITY|CHANGE_ENTITY|TAG_CHANGE|BLOCK_START)/;
 
 const DETECT_LINE_LIMIT = 1200;
@@ -254,7 +255,19 @@ export class ModeRouter {
     }
 
     for (const line of lines) {
-      if (!GS_LINE_RE.test(line)) continue;
+      if (!GS_LINE_RE.test(line)) {
+        if (PTL_NAME_BIND_RE.test(line)) {
+          if (this.context.state === 'DETECTING') {
+            this.context.pendingEvents.push({ raw: line });
+          } else if (
+            this.context.state === 'ACTIVE_CONSTRUCTED'
+            || (this.context.state === 'RECOVERING' && this.detectingTarget === 'constructed')
+          ) {
+            this.constructed.feed([line]);
+          }
+        }
+        continue;
+      }
 
       // 捕获 CREATE_GAME
       if (CREATE_GAME_RE.test(line)) {

@@ -41,13 +41,13 @@ export interface ComposedTurn {
  * 「没牌可打」,而真相是水晶还没刷新。
  *
  * 判据换成「水晶上限到没到这一回合该有的值」:炉石里我方第 k 个回合就是 k 水晶,
- * 全局回合数是 2k(对手先手)或 2k-1(我先手),所以期望上限 = ceil(turn / 2)。
+ * 全局回合数是 2k(对手先手)或 2k-1(我先手),所以常规法力上限期望 = min(10, ceil(turn / 2))。
  * 拿不到这个值就说明还在吃上一回合的残值,该再等一批。
  */
 function isActionable(s: GameSnapshot): boolean {
   if (s.turn === 1) return true;
   if (s.me.mana <= 0) return false;
-  const expectedMax = Math.ceil(s.turn / 2);
+  const expectedMax = Math.min(10, Math.ceil(s.turn / 2));
   return s.me.manaMax >= expectedMax;
 }
 

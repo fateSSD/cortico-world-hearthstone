@@ -821,3 +821,35 @@ test('无穷攻（INT32_MAX）念成 ∞，不是「二十多亿」', () => {
   assert.match(text, /30 血/);
   assert.match(text, /我 3/, '我这边场攻还是 3');
 });
+
+test('RESET_GAME 复用实体 ID 时清空旧状态，不把无 CARDTYPE 的新实体算成幽灵随从', () => {
+  const p = fresh();
+  p.feed(OPENING);
+  // 1. 先让 ID=113 作为敌方嘲讽随从出现并进入墓地
+  p.feed(l(
+    'FULL_ENTITY - Creating ID=113 CardID=TIME_000tb',
+    '    tag=CARDTYPE value=MINION',
+    '    tag=CONTROLLER value=2',
+    '    tag=ATK value=2',
+    '    tag=HEALTH value=1',
+    '    tag=TAUNT value=1',
+    '    tag=ZONE value=PLAY',
+    'TAG_CHANGE Entity=113 tag=ZONE value=GRAVEYARD',
+  ));
+  assert.equal(p.snapshot().opponent.minions.length, 0);
+
+  // 2. Rewind 触发 RESET_GAME 后服务器复用 ID=113 创建非随从暗牌占位（无 CARDTYPE）直接进 PLAY
+  p.feed(l(
+    'BLOCK_START BlockType=GAME_RESET Entity=63',
+    '    RESET_GAME',
+    'BLOCK_END',
+    'FULL_ENTITY - Creating ID=113 CardID=',
+    '    tag=ZONE value=SETASIDE',
+    '    tag=CONTROLLER value=2',
+    '    tag=ENTITY_ID value=113',
+    'TAG_CHANGE Entity=113 tag=ZONE value=PLAY',
+  ));
+
+  const oppMinions = p.snapshot().opponent.minions;
+  assert.equal(oppMinions.some((m) => m.id === 113), false, '被复用的 ID=113 不得残留旧 MINION/TAUNT 标签成为幽灵随从');
+});

@@ -1,5 +1,18 @@
 # 更新日志
 
+## 2.0.3 — 2026-12-04（修复传统对战先后手名字绑反、21 回合后哑火与回溯幽灵随从）
+
+- **修复传统对战 / 竞技场我方与对手身份及先后手绑反**（`src/parser.ts`、`src/mode-router.ts`）：
+  - `ModeRouter` 在 `DETECTING`、`ACTIVE_CONSTRUCTED` 及 `RECOVERING(constructed)` 状态下放行 `PowerTaskList.` 的 `CURRENT_PLAYER/FIRST_PLAYER=1` 玩家名绑定行给 `scanNameBinding()`（战棋仍严格过滤）。
+  - `PowerLogParser.scanGameMeta()` 同步读取 `GameState.DebugPrintGame()` 权威 `PlayerID=..., PlayerName=...` 绑定，且 `scanNameBinding()`、`onPlayerNameTag()` 与 `applyTag()` 增加防抢占校验，避免后手方在自己回合首露名字时反向抢占先手位导致整局回合提醒与胜负颠倒。
+- **修复第 21 回合起回合提醒永久哑火**（`src/turn-event.ts`）：
+  - `isActionable()` 期望水晶上限修正为 `Math.min(10, Math.ceil(turn / 2))`，不再因第 21 回合起 `expectedMax >= 11` 永远大于常规 10 水晶上限而无限推迟事件投递。
+- **修复「回溯时间线」`RESET_GAME` 后实体 ID 复用产生的幽灵嘲讽**（`src/parser.ts`）：
+  - `FULL_ENTITY - Creating ID=...` 创建实体前先删除同 ID 旧实体记录，防止服务器在 `RESET_GAME` 后复用旧 ID 创建无 `CARDTYPE` 实体时残留阵亡随从的 `MINION`/`TAUNT` 标签。
+- **回归测试与验证**（`test/mode-router.test.mjs`、`test/turn-event.test.mjs`、`test/parser.test.mjs`）：
+  - 补充 `ModeRouter` 先后手名字绑定（含 `PowerTaskList` 与纯 `GameState` 兜底）、21–44 回合满费提醒不推迟、`RESET_GAME` 复用 ID 无幽灵随从 3 组单测。
+  - 全量单测 `610` 项运行，`608` 通过、`2` 跳过、`0` 失败；`verify-world.mjs` `37/37` 通过；今晚真实 3 局 `Power.log` 回放先后手回合、胜负判定、第 20–44 回合提醒与 `TIME_000tb` 幽灵清零全部对齐。
+
 ## 2.0.2 — 2026-12-04（新增对局日记热开关）
 
 - **新增对局日记热开关（`src/config.ts`、`src/world.ts`）**：

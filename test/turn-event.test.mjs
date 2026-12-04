@@ -76,3 +76,13 @@ test('第 1 回合水晶本来就是 0,不算「没刷新」', () => {
   const out = composeTurnEvent(POINT(1), snap, true);
   assert.equal(out.defer, false, '第 1 回合不该卡住');
 });
+
+test('第 21/22/44 回合满 10 水晶仍可正常产出建议，不会永久推迟', () => {
+  for (const turn of [21, 22, 44]) {
+    const snap = SNAP(SIDE({ mana: 10, manaMax: 10 }), SIDE({ isLocal: false }), turn);
+    const out = composeTurnEvent(POINT(turn), snap, true);
+    assert.equal(out.defer, false, `第 ${turn} 回合不得因 expectedMax>10 而 defer`);
+    assert.equal(out.hasAdvice, true, `第 ${turn} 回合应正常附带建议`);
+    assert.match(out.text, new RegExp(`第 ${turn} 回合`));
+  }
+});
