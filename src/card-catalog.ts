@@ -28,6 +28,10 @@ export interface CardCatalogEntry {
   slotHint?: 'GLOBAL_RULE' | 'PERSONAL_SLOT';
   category?: string;
   skinParentId?: string;
+  heroPowerId?: string;
+  heroPowerName?: string;
+  heroPowerCost?: number;
+  heroPowerText?: string;
 }
 
 export interface BgMinDictEntry {
@@ -49,6 +53,10 @@ export interface BgMinDictEntry {
   isBuddy?: boolean;
   isTimewarped?: boolean;
   isDuosOnly?: boolean;
+  heroPowerId?: string;
+  heroPowerName?: string;
+  heroPowerCost?: number;
+  heroPowerText?: string;
 }
 
 export interface ConstructedMinDictEntry {
@@ -59,6 +67,10 @@ export interface ConstructedMinDictEntry {
   atk?: number;
   hp?: number;
   text?: string;
+  heroPowerId?: string;
+  heroPowerName?: string;
+  heroPowerCost?: number;
+  heroPowerText?: string;
 }
 
 export interface CatalogMetaFileEntry {
@@ -167,6 +179,7 @@ const CONSTRUCTED_TYPE_ZH: Record<string, string> = {
   SPELL: '法术',
   WEAPON: '武器',
   HERO: '英雄',
+  HERO_POWER: '英雄技能',
   LOCATION: '地标',
   M: '随从',
   S: '法术',
@@ -463,6 +476,10 @@ function bgDictToEntry(cardId: string, d: BgMinDictEntry): CardCatalogEntry {
     slotHint: d.slotHint,
     category: d.category,
     skinParentId: d.skinParentId,
+    ...(d.heroPowerId ? { heroPowerId: d.heroPowerId } : {}),
+    ...(d.heroPowerName ? { heroPowerName: d.heroPowerName } : {}),
+    ...(d.heroPowerCost !== undefined ? { heroPowerCost: d.heroPowerCost } : {}),
+    ...(d.heroPowerText ? { heroPowerText: d.heroPowerText } : {}),
   };
 }
 
@@ -479,6 +496,10 @@ function conDictToEntry(cardId: string, d: ConstructedMinDictEntry): CardCatalog
     attack: d.atk,
     health: d.hp,
     text: d.text || '',
+    ...(d.heroPowerId ? { heroPowerId: d.heroPowerId } : {}),
+    ...(d.heroPowerName ? { heroPowerName: d.heroPowerName } : {}),
+    ...(d.heroPowerCost !== undefined ? { heroPowerCost: d.heroPowerCost } : {}),
+    ...(d.heroPowerText ? { heroPowerText: d.heroPowerText } : {}),
   };
 }
 
@@ -701,11 +722,16 @@ export function formatCatalogEntries(entries: readonly CardCatalogEntry[]): stri
     .map((e) => {
       const modeZh = e.mode === 'battlegrounds' ? '战棋' : '传统';
       const headBits = [`[${modeZh}·${e.cardType}]`, e.name, `(${e.cardId})`];
-      if (e.tierOrCost !== undefined) {
+      if (e.tierOrCost !== undefined && e.rawType !== 'HERO') {
         headBits.push(e.mode === 'battlegrounds' && e.cardType === '随从' ? `${e.tierOrCost}本` : `${e.tierOrCost}费`);
       }
       if (e.tribe) headBits.push(e.tribe);
       if (e.attack !== undefined && e.health !== undefined) headBits.push(`${e.attack}/${e.health}`);
+      if (e.rawType === 'HERO' && e.heroPowerName) {
+        const hpCost = `${e.heroPowerCost ?? 0}费`;
+        const hpText = e.heroPowerText ? `：${e.heroPowerText}` : (e.text ? `：${e.text}` : '');
+        return `${headBits.join(' ')} · 英雄技能「${e.heroPowerName}」(${hpCost})${hpText}`;
+      }
       const body = e.text ? `：${e.text}` : '（本地卡库未收录该效果）';
       return `${headBits.join(' ')}${body}`;
     })

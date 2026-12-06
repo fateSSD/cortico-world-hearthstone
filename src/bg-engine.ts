@@ -104,6 +104,7 @@ export interface BgBoardState {
     name: string;
     heroPowerName: string;
     heroPowerCost: number;
+    heroPowerText?: string;
     health: number;
     armor: number;
   } | null;
@@ -506,7 +507,17 @@ export class BattlegroundsEngine {
       this.phase = 'HERO_SELECT';
       if (!this.announcedHeroSelect && this.heroSelectOptions.length >= 2) {
         this.announcedHeroSelect = true;
-        const heroNames = this.heroSelectOptions.map((id) => this.resolveEntityName(id) || '未知英雄');
+        const heroNames = this.heroSelectOptions.map((id) => {
+          const ent = this.entities.get(id);
+          const name = this.resolveEntityName(id) || '未知英雄';
+          const cat = ent?.cardId ? lookupBgOrShared(ent.cardId) : null;
+          if (cat?.heroPowerName) {
+            const cost = `${cat.heroPowerCost ?? 0}费`;
+            const desc = stripStaticCounter(cat.heroPowerText || '') || '无描述';
+            return `${name}（技能「${cat.heroPowerName}」${cost}：${desc}）`;
+          }
+          return name;
+        });
         const state = this.snapshot();
         this.pendingEvents.push({
           kind: 'hero_select',
@@ -1275,11 +1286,14 @@ export class BattlegroundsEngine {
         : undefined;
       const heroCatalog = heroEnt.cardId ? lookupBgOrShared(heroEnt.cardId) : null;
       const hpCatalog = hpEnt?.cardId ? lookupBgOrShared(hpEnt.cardId) : null;
+      const rawHpText = hpCatalog?.text || (hpCatalog ? '' : heroCatalog?.heroPowerText) || '';
+      const heroPowerText = stripStaticCounter(rawHpText) || undefined;
       hero = {
         cardId: heroEnt.cardId,
         name: heroEnt.name || heroCatalog?.name || '未知英雄',
-        heroPowerName: hpEnt?.name || hpCatalog?.name || '英雄技能',
-        heroPowerCost: hpEnt ? numTag(hpEnt.tags, 'COST', 0) : 0,
+        heroPowerName: hpEnt?.name || hpCatalog?.name || heroCatalog?.heroPowerName || '英雄技能',
+        heroPowerCost: hpEnt ? numTag(hpEnt.tags, 'COST', hpCatalog?.cost ?? heroCatalog?.heroPowerCost ?? 0) : (heroCatalog?.heroPowerCost ?? 0),
+        ...(heroPowerText ? { heroPowerText } : {}),
         health: Math.max(0, numTag(heroEnt.tags, 'HEALTH', 0) - numTag(heroEnt.tags, 'DAMAGE', 0)),
         armor: Math.max(0, numTag(heroEnt.tags, 'ARMOR', 0)),
       };
@@ -1535,7 +1549,13 @@ export class BattlegroundsEngine {
 }
 
 function stripStaticCounter(text: string): string {
-  return text.replace(/[（(]\s*还剩\s*\d+\s*回合[！!]?\s*[）)]/g, '').trim();
+  const s = text
+    .replace(/[（(]\s*还剩\s*\d+\s*[回合个张次]+[！!]?\s*[）)]/g, '')
+    .trim();
+  if (/0个友方畸变怪|的\d{5,}/.test(s) && /畸变/.test(s)) {
+    return '战斗中友方畸变怪死亡累积进度后唤醒畸变体';
+  }
+  return s.replace(/的\d{5,}/g, '的随从');
 }
 
 export function coalesceBgDeferredEvents(events: BgEngineEvent[]): BgEngineEvent[] {
@@ -1578,11 +1598,15 @@ function formatMinionLine(m: BgMinion): string {
 export function renderBgBoard(state: BgBoardState, includeShop = true): string {
   const lines: string[] = [];
   const heroLine = state.hero
-    ? `${state.hero.name}（血 ${state.hero.health}${state.hero.armor ? ` + 甲 ${state.hero.armor}` : ''}，技能「${state.hero.heroPowerName}」${state.hero.heroPowerCost}费）`
+    ? `${state.hero.name}（血 ${state.hero.health}${state.hero.armor ? ` + 甲 ${state.hero.armor}` : ''}，技能「${state.hero.heroPowerName}」${state.hero.heroPowerCost}费${state.hero.heroPowerText ? `：${state.hero.heroPowerText}` : ''}）`
     : '英雄未锁定';
-  const tribesLine = state.availableTribes.length ? state.availableTribes.join('、') : '待读取';
+  const tribesLine = state.availableTribes.length >= 5
+    ? `种族：${state.availableTribes.join('、')}`
+    : state.availableTribes.length > 0
+      ? `种族(仅已读出 ${state.availableTribes.length}/5，其余随对局补全)：${state.availableTribes.join('、')}`
+      : '种族：待读取';
   lines.push(`酒馆战棋 第 ${state.turn} 回合（${bgPhaseNameZh(state.phase)}）· ${heroLine}`);
-  lines.push(`酒馆 ${state.tavern.tier} 本 · 金币 ${state.tavern.goldCurrent}/${state.tavern.goldMax} · 升本需 ${state.tavern.upgradeCost} 币${state.tavern.isFrozen ? ' · 商店已冻结' : ''} · 种族：${tribesLine}`);
+  lines.push(`酒馆 ${state.tavern.tier} 本 · 金币 ${state.tavern.goldCurrent}/${state.tavern.goldMax} · 升本需 ${state.tavern.upgradeCost} 币${state.tavern.isFrozen ? ' · 商店已冻结' : ''} · ${tribesLine}`);
 
   if (state.seasonMechanics.globalRules.length) {
     lines.push(`全局规则：${state.seasonMechanics.globalRules.map((r) => `${r.name}${r.textMissing ? '(未收录)' : `(${r.summary})`}`).join('；')}`);

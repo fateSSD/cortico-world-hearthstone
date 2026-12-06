@@ -1,5 +1,22 @@
 # 更新日志
 
+## 2.0.4 — 2026-12-06（双模式全英雄技能内置 + 传统/战棋出牌思路优化）
+
+- **双模式英雄技能全量记忆与实时透出**（`tools/build-card-catalog.mjs`、`src/card-catalog.ts`、`src/bg-engine.ts`、`src/guardrails.ts`、`src/parser.ts`、`src/advice.ts`）：
+  - `build-card-catalog.mjs` 依据 `heroPowerDbfId`（含皮肤父卡继承 `battlegroundsSkinParentId` / `skinParentId`）为战棋英雄与传统基础英雄 / 英雄牌补齐 `heroPowerId / heroPowerName / heroPowerCost / heroPowerText`，同步补全传统 `HERO_POWER` 词条并清洗 `{0}` / `d2` / `+a1` 占位符，重建 `src/data/` 双模式卡库（`build=258741`：战棋 `5041` 张 + 传统 `7794` 张）。
+  - `hs_lookup_card` 查英雄直接返回完整技能名、费用与效果，不再返还「本地卡库未收录该效果」。
+  - 酒馆战棋 `hearthstone.bg.hero_select` 为全部候选英雄逐行附带技能描述；招募快照 `renderBgBoard()` 实时读取当前激活 `HERO_POWER`（兼容阮大师每回合换技能）并展示技能描述。
+  - 传统对战 `PowerLogParser` 为 `HERO_POWER` 补上卡库文本兜底，并在 `renderAdvice` 与 `buildModelPrompt` 中展示。
+- **传统对战出牌引擎优化**（`src/advice.ts`）：
+  - `drawShouldYield()` 增加满手牌防爆牌（`handSize >= 9` 或打出后超 `10` 张）与残牌库防疲劳（`deckCount <= 4`）判定，命中后纯抽牌降级为 `3.1`，不再挤进「按费打」或在 9–10 手牌硬推「谦恭审判 / 龙鳞军备」。
+  - AOE 战吼随从（如「时间流具象」）退出单解战吼 `1.2` 提权，归回清场档（`rank = 3`）；`recommend()` 生效 `opts.avoid` 避牌降权，不再连续多回合强推已拒打牌。
+  - 存在同档且恰好用满当前水晶的非硬币动作时优先不烧硬币；空场时给友方随从加圣盾 / `+3/+3` 的非嘲讽突袭随从（如「诺兹多姆，青铜守护巨龙」）降权至 `2.4`，让位于正常站场随从。
+- **酒馆战棋快照清理与节奏铁律收紧**（`src/bg-engine.ts`、`ENV_PROMPT.md`）：
+  - 未凑齐 5 个种族时 `renderBgBoard()` 标注 `种族(仅已读出 N/5，其余随对局补全)`；`stripStaticCounter()` 清洗 `（还剩N个/张/次！）` 与 `BG_OldGod` 未展开数字噪声。
+  - `ENV_PROMPT.md` 收紧战棋经济、7 格买怪算账、严禁留币下轮与中后期体系协同铁律（`3269` 字，零禁用代词）。
+- **测试与实机回放**（`test/hero-power-and-advice.test.mjs`）：
+  - 单元测试 `615` 项运行（`613` 通过、`0` 失败、`2` 跳过）；`verify-world.mjs` `37/37` 通过；2026-12-06 真实 `Power.log`（4 局天梯圣骑士 + 2 局战棋）回放全部验证对齐。
+
 ## 2.0.3 — 2026-12-04（修复传统对战先后手名字绑反、21 回合后哑火与回溯幽灵随从）
 
 - **修复传统对战 / 竞技场我方与对手身份及先后手绑反**（`src/parser.ts`、`src/mode-router.ts`）：

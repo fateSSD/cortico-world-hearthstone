@@ -4,18 +4,18 @@
   "sourceEtag": "W/\"5cd46210c02225c7cee9f4c492810409-2\"",
   "sourceLastModified": "Tue, 01 Dec 2026 18:22:02 GMT",
   "locale": "zhCN",
-  "updatedAt": "2026-12-03T13:10:19Z",
+  "updatedAt": "2026-12-06T09:20:09Z",
   "bgSeasonTag": "S12_TIMEWARPED_TRINKETS",
   "files": {
     "constructed": {
       "path": "cards_constructed.min.json",
-      "count": 7630,
-      "sha256": "78fa1bba13d32840568a2299fb2d6384a43656c9b0b5e20d8cebf1addc1c3866"
+      "count": 7794,
+      "sha256": "30fb1022715c5e73fe468233b9823d8fd684e2bf84014610c4ba7ae6aae21725"
     },
     "battlegrounds": {
       "path": "cards_bg.min.json",
       "count": 5041,
-      "sha256": "ecc4e4860371672af3f0cc06b22a9b4066caf4f8663f28b814ce6b3cb1d4e48f"
+      "sha256": "bdfb38ec72c6d43feb62f37d54781c1d84fab94d4ede39c0a496db24a24ba7a8"
     },
     "seasonRules": {
       "path": "bg_season_rules.json",

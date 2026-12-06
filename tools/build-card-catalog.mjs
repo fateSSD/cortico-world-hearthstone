@@ -55,7 +55,7 @@ const EXTRA_MECHANIC_IDS = new Set([
   'BG_OldGod',
 ]);
 
-const CONSTRUCTED_TYPES = new Set(['MINION', 'SPELL', 'WEAPON', 'HERO', 'LOCATION']);
+const CONSTRUCTED_TYPES = new Set(['MINION', 'SPELL', 'WEAPON', 'HERO', 'HERO_POWER', 'LOCATION']);
 const EXCLUDED_SETS = new Set(['LETTUCE', 'MERCENARIES_DEV', 'PLACEHOLDER_202204', 'CHEAT', 'CREDITS']);
 
 function parseArgs(argv) {
@@ -89,6 +89,7 @@ export function cleanCardText(raw) {
     .replace(/\[x\]/gi, '')
     .replace(/\r?\n/g, ' ')
     .replace(/[#$@]/g, '')
+    .replace(/[（(]\s*还剩\s*\d+\s*[回合个张次]+[！!]?\s*[）)]/g, '')
     .replace(/\s+/g, ' ')
     .trim();
   // HearthstoneJSON 部分战棋牌中文文本存在多状态拼接（如「…获得+1攻击力。1每当你施放…」）
@@ -123,16 +124,28 @@ export function cleanCardText(raw) {
   return s;
 }
 
+function sanitizeCardText(id, text) {
+  if (!text) return text;
+  if (id === 'BG_OldGod' && /0个友方畸变怪|的\d{5,}/.test(text)) {
+    return '战斗中友方畸变怪死亡累积进度后唤醒畸变体';
+  }
+  if (/^HERO_\d+[a-z]*bp2?$/i.test(id)) {
+    return text.replace(/\{0\}/g, '1/1').replace(/([+\u4e00-\u9fa5])[ad](\d+)/g, '$1$2');
+  }
+  return text.replace(/的\d{5,}/g, '的随从');
+}
+
 function formatTribes(c) {
   const arr = Array.isArray(c.races) && c.races.length ? c.races : (c.race ? [c.race] : []);
   const mapped = arr.map((r) => RACE_ZH[r]).filter(Boolean);
   return mapped;
 }
 
-function isBgCard(c) {
+function isBgCard(c, referencedBgHpIds) {
   if (!c || !c.id || !c.name) return false;
   if (EXCLUDED_SETS.has(String(c.set ?? ''))) return false;
   if (EXTRA_MECHANIC_IDS.has(c.id)) return true;
+  if (referencedBgHpIds?.has(c.id)) return true;
   if (c.type === 'ENCHANTMENT' || c.type === 'MOVE_MINION_HOVER_TARGET' || c.type === 'LETTUCE_ABILITY') return false;
   if (String(c.name).includes('[DNT]')) return false;
   if (!BG_TYPES.has(c.type)) return false;
@@ -143,14 +156,55 @@ function isBgCard(c) {
   return false;
 }
 
-function isConstructedCard(c) {
+const STANDARD_HERO_POWER_SETS = new Set([
+  'CORE', 'EXPERT1', 'LEGACY', 'BASIC',
+  'THE_SUNKEN_CITY', 'REVENDRETH', 'RETURN_OF_THE_LICH_KING', 'PATH_OF_ARTHAS',
+  'FESTIVAL_OF_LEGENDS', 'TITANS', 'WILD_WEST', 'WHIZBANGS_WORKSHOP',
+  'ISLAND_VACATION', 'SPACE', 'EMERALD_DREAM', 'EVENT',
+]);
+
+function isConstructedCard(c, referencedConHpIds) {
   if (!c || !c.id || !c.name) return false;
   if (EXCLUDED_SETS.has(String(c.set ?? ''))) return false;
-  if (c.set === 'BATTLEGROUNDS' || c.set === 'BATTLEGROUNDS_EVENT' || c.set === 'HERO_SKINS') return false;
+  if (c.set === 'BATTLEGROUNDS' || c.set === 'BATTLEGROUNDS_EVENT') return false;
+  if (c.set === 'HERO_SKINS') {
+    return c.type === 'HERO' && /^HERO_\d{2}$/.test(c.id);
+  }
   if (!CONSTRUCTED_TYPES.has(String(c.type ?? ''))) return false;
   if (String(c.name).includes('[DNT]')) return false;
+  if (c.type === 'HERO_POWER') {
+    if (referencedConHpIds?.has(c.id)) return true;
+    if (/^HERO_\d+[a-z]*bp2?$/i.test(c.id)) return true;
+    if (c.collectible === true) return true;
+    if (STANDARD_HERO_POWER_SETS.has(String(c.set ?? '')) && !/(?:_[0-9]+H|BOSS|NAX|BRM|LOE|KARA|ICC|LOOT|GILA|BOT|TRL|DAL|ULD|DRG|BTA|SCH|DMF|BOM|BFA|AV_|TB_)/i.test(c.id)) {
+      return true;
+    }
+    return false;
+  }
   if (c.collectible === true) return true;
   return /^(?:EX1_|CS2_|CORE_|GAME_005)/.test(c.id) && !c.battlegroundsHero;
+}
+
+function resolveHeroPower(c, byDbfId, byId) {
+  if (!c || c.type !== 'HERO') return null;
+  let hpDbfId = c.heroPowerDbfId;
+  if (!hpDbfId && c.battlegroundsSkinParentId && byDbfId.has(c.battlegroundsSkinParentId)) {
+    hpDbfId = byDbfId.get(c.battlegroundsSkinParentId)?.heroPowerDbfId;
+  }
+  if (!hpDbfId && c.skinParentId) {
+    const parent = byId.get(c.skinParentId);
+    hpDbfId = parent?.heroPowerDbfId;
+  }
+  if (!hpDbfId) return null;
+  const hp = byDbfId.get(hpDbfId);
+  if (!hp || !hp.id || !hp.name) return null;
+  const text = sanitizeCardText(hp.id, cleanCardText(hp.text));
+  return {
+    id: String(hp.id),
+    name: String(hp.name),
+    cost: Number.isFinite(hp.cost) ? hp.cost : 0,
+    text,
+  };
 }
 
 function inferBgSlotHint(c) {
@@ -221,9 +275,27 @@ async function main() {
 
   const idSet = new Set();
   const dbfToId = new Map();
+  const byDbfId = new Map();
+  const byId = new Map();
   for (const c of rawCards) {
-    if (c?.id) idSet.add(c.id);
-    if (c?.dbfId && c?.id) dbfToId.set(c.dbfId, c.id);
+    if (c?.id) {
+      idSet.add(c.id);
+      byId.set(c.id, c);
+    }
+    if (c?.dbfId && c?.id) {
+      dbfToId.set(c.dbfId, c.id);
+      byDbfId.set(c.dbfId, c);
+    }
+  }
+
+  const referencedBgHpIds = new Set();
+  const referencedConHpIds = new Set();
+  for (const c of rawCards) {
+    if (!c || c.type !== 'HERO') continue;
+    const hp = resolveHeroPower(c, byDbfId, byId);
+    if (!hp) continue;
+    if (isBgCard(c)) referencedBgHpIds.add(hp.id);
+    if (isConstructedCard(c)) referencedConHpIds.add(hp.id);
   }
 
   const bgDict = {};
@@ -232,7 +304,7 @@ async function main() {
   let conCount = 0;
 
   for (const c of rawCards) {
-    if (isBgCard(c)) {
+    if (isBgCard(c, referencedBgHpIds)) {
       const entry = {
         name: String(c.name),
         type: String(c.type),
@@ -243,8 +315,15 @@ async function main() {
       if (tribes.length) entry.tribes = tribes;
       if (Number.isFinite(c.attack)) entry.atk = c.attack;
       if (Number.isFinite(c.health)) entry.hp = c.health;
-      const text = cleanCardText(c.text);
+      const text = sanitizeCardText(c.id, cleanCardText(c.text));
       if (text) entry.text = text;
+      const hp = resolveHeroPower(c, byDbfId, byId);
+      if (hp) {
+        entry.heroPowerId = hp.id;
+        entry.heroPowerName = hp.name;
+        entry.heroPowerCost = hp.cost;
+        if (hp.text) entry.heroPowerText = hp.text;
+      }
 
       const premiumId = c.battlegroundsPremiumDbfId ? dbfToId.get(c.battlegroundsPremiumDbfId) : undefined;
       const normalId = c.battlegroundsNormalDbfId ? dbfToId.get(c.battlegroundsNormalDbfId) : undefined;
@@ -278,7 +357,7 @@ async function main() {
       bgCount += 1;
     }
 
-    if (isConstructedCard(c)) {
+    if (isConstructedCard(c, referencedConHpIds)) {
       const entry = {
         name: String(c.name),
         type: String(c.type),
@@ -287,8 +366,15 @@ async function main() {
       };
       if (Number.isFinite(c.attack)) entry.atk = c.attack;
       if (Number.isFinite(c.health)) entry.hp = c.health;
-      const text = cleanCardText(c.text);
+      const text = sanitizeCardText(c.id, cleanCardText(c.text));
       if (text) entry.text = text;
+      const hp = resolveHeroPower(c, byDbfId, byId);
+      if (hp) {
+        entry.heroPowerId = hp.id;
+        entry.heroPowerName = hp.name;
+        entry.heroPowerCost = hp.cost;
+        if (hp.text) entry.heroPowerText = hp.text;
+      }
       conDict[c.id] = entry;
       conCount += 1;
     }

@@ -18,6 +18,7 @@
  * 血量一律用 HEALTH − DAMAGE:HEALTH 是上限,DAMAGE 是已受伤害,单看任何一个都会算错。
  */
 
+import { lookupConstructedCard } from './card-catalog.ts';
 import { cardName, cardNote } from './effects.ts';
 
 /** 一行日志:`D 15:44:29.2000003 GameState.DebugPrintPower() - <正文>`。 */
@@ -1808,13 +1809,14 @@ export class PowerLogParser {
         const hpCardId = e.cardId ?? '';
         const scriptNum1 = tagNum(e, 'TAG_SCRIPT_DATA_NUM_1', 0);
         const imbueSpec = IMBUE_HERO_POWERS[hpCardId];
+        const catalogHp = hpCardId ? lookupConstructedCard(hpCardId) : null;
         heroPower = {
           cardId: hpCardId,
-          name: e.name || imbueSpec?.name || cardName(hpCardId) || '',
-          cost: tagNum(e, 'COST', 2),
+          name: e.name || imbueSpec?.name || cardName(hpCardId) || catalogHp?.name || '',
+          cost: tagNum(e, 'COST', catalogHp?.tierOrCost ?? 2),
           exhausted: tagOn(e, 'EXHAUSTED'),
           scriptNum1,
-          note: imbueSpec ? imbueSpec.note(scriptNum1) : cardNote(hpCardId),
+          note: imbueSpec ? imbueSpec.note(scriptNum1) : (cardNote(hpCardId) || catalogHp?.text || ''),
         };
       }
     }

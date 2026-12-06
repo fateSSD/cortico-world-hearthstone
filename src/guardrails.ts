@@ -31,14 +31,19 @@ export function renderBgStartAnchor(opts: {
   tribes: readonly string[];
   globalRulesText?: string;
 }): string {
-  const heroes = opts.heroes.length ? opts.heroes.join('、') : '待读取';
+  const hasSkills = opts.heroes.some((h) => h.includes('技能「'));
+  const heroesBlock = !opts.heroes.length
+    ? '候选英雄：待读取。'
+    : hasSkills
+      ? `候选英雄：\n${opts.heroes.map((h) => `- ${h}`).join('\n')}`
+      : `候选英雄：${opts.heroes.join('、')}。`;
   const tribesSentence = opts.tribes.length >= 5
     ? `本局种族：${opts.tribes.join('、')}。`
     : opts.tribes.length > 0
       ? `目前已读出种族：${opts.tribes.join('、')}（完整 5 个可用种族待第 1 回合刷出后补全）。`
       : '本局种族：待第 1 回合读取。';
-  const rules = opts.globalRulesText ? ` ${opts.globalRulesText}` : '';
-  return `【模式切换：酒馆战棋】本局为 8 人自走棋（看不到未交手对手的实时阵容、排行榜连胜/三连明细与精确胜率模拟）。\n选英雄阶段开始。候选英雄：${heroes}。${tribesSentence}${rules}`.trim();
+  const rules = opts.globalRulesText ? `\n${opts.globalRulesText}` : '';
+  return `【模式切换：酒馆战棋】本局为 8 人自走棋（看不到未交手对手的实时阵容、排行榜连胜/三连明细与精确胜率模拟）。\n选英雄阶段开始。${heroesBlock}\n${tribesSentence}${rules}`.trim();
 }
 
 export function renderConstructedStartAnchor(originalStartText: string): string {

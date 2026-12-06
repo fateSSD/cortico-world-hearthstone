@@ -15,6 +15,7 @@ import { fileURLToPath } from 'node:url';
 import type { DarkGiftInfo, GameSnapshot, MinionView, SideState } from './parser.ts';
 import { planLethal, heroSwing, lookupBuffCard, swingsOf, type LethalPlan } from './lethal.ts';
 import { damageSpellsInHand, lookupDamageCard } from './damage.ts';
+import { lookupConstructedCard } from './card-catalog.ts';
 import {
   battlecryState, cardBody, cardEffects, cardName, cardNote, cardTypeOf,
   conditionalBattlecries, darkGiftEffects, LEVELER_NOTE_RE, passiveOf, resolveHandAoeCard,
@@ -394,14 +395,30 @@ export function plainSpellNote(card: { type: string; note: string }): boolean {
  * （2026-11-09 当场踩过：8 血对场攻 6，两条测试其实都走的 danger，一条过一条挂，
  * 过的那个也是误打误撞）。
  */
+function estimatedDrawCount(note: string): number {
+  if (/抽\s*(?:三|3)/.test(note)) return 3;
+  if (/抽\s*(?:两|2)|各一张/.test(note)) return 2;
+  return 1;
+}
+
+function isPureDrawOverload(opts: { note: string; handSize: number; deckCount?: number }): boolean {
+  if (!/抽/.test(opts.note)) return false;
+  if (/伤害|召唤/.test(opts.note)) return false;
+  const wouldOverdraw = opts.handSize >= 9 || (opts.handSize - 1 + estimatedDrawCount(opts.note) > 10);
+  const nearFatigue = typeof opts.deckCount === 'number' && opts.deckCount <= 4;
+  return wouldOverdraw || nearFatigue;
+}
+
 export function drawShouldYield(opts: {
   note: string;
   enemyAttack: number;
   myEffectiveHp: number;
   handSize: number;
+  deckCount?: number;
 }): boolean {
   if (!/抽/.test(opts.note)) return false;
   if (/伤害|召唤/.test(opts.note)) return false;
+  if (isPureDrawOverload(opts)) return true;
   const pressed = opts.enemyAttack * 2 >= opts.myEffectiveHp;
   const roomy = opts.handSize >= 4;
   return pressed && roomy;
@@ -1765,7 +1782,10 @@ export function renderAdvice(a: Advice, s: GameSnapshot): string {
   const imbueTag = (s.me.imbueCount ?? 0) > 0
     ? ` · 灌注${s.me.imbueCount ?? 0}次${s.me.heroPower?.name ? `(${s.me.heroPower.name})` : ''}`
     : '';
-  lines.push(`第 ${s.turn} 回合${s.isMyTurn ? '(轮到我)' : '(轮到对手)'} · 我的水晶 ${s.me.mana}/${s.me.manaMax}${comboTag}${imbueTag}`);
+  const hpTag = !(s.me.imbueCount ?? 0) && s.me.heroPower?.name
+    ? ` · 技能「${s.me.heroPower.name}」${s.me.heroPower.cost}费${s.me.heroPower.note ? `(${s.me.heroPower.note})` : ''}`
+    : '';
+  lines.push(`第 ${s.turn} 回合${s.isMyTurn ? '(轮到我)' : '(轮到对手)'} · 我的水晶 ${s.me.mana}/${s.me.manaMax}${comboTag}${imbueTag}${hpTag}`);
   lines.push(side(s.me, '我', false));
   lines.push(side(s.opponent, '对手', true));
 
@@ -2097,8 +2117,8 @@ export function briefAdvice(snapshot: GameSnapshot, opts: AdviceOptions = {}): B
       if (pd && pd.battlecry && pd.minionOnly && !foeHasMinions) return 3.5;
       if (/冲锋/.test(c.note)) return 0;
       if (/突袭/.test(c.note)) return foeHasMinions ? 0 : 3;
-      // 战吼能确定点杀敌方随从：当回合即时收益高，提权到普通随从前面
-      if (c.type === '随从' && pd && pd.battlecry && pd.ready && foeHasMinions
+      // 战吼能确定点杀敌方随从：当回合即时收益高，提权到普通随从前面（群伤留给清场判断）
+      if (c.type === '随从' && pd && pd.battlecry && pd.ready && !/群/.test(c.note) && foeHasMinions
         && foe.minions.some((m) => !m.divineShield && m.health <= pd.damage)) {
         return 1.2;
       }
@@ -2145,12 +2165,24 @@ export function briefAdvice(snapshot: GameSnapshot, opts: AdviceOptions = {}): B
       //   · 对面两回合内能把我打死（场攻 × 2 ≥ 有效血）—— 真有压力，不是看着像；
       //   · 手上还有牌（≥4）—— 牌快空了那抽牌是真的在救命，不能压；
       //   · 这一手只抽不打（不含伤害/召唤）—— 「抽牌还顺带打一下」的牌是产场面的。
+      const handSizeNow = Math.max(snapshot.me.handCount, snapshot.me.handCards.length);
       if (drawShouldYield({
         note: c.note,
         enemyAttack: a.threat.enemyAttack,
         myEffectiveHp: a.threat.myEffectiveHp,
-        handSize: snapshot.me.handCards.length,
-      })) return 2.6;
+        handSize: handSizeNow,
+        deckCount: snapshot.me.deckCount,
+      })) {
+        return isPureDrawOverload({
+          note: c.note,
+          handSize: handSizeNow,
+          deckCount: snapshot.me.deckCount,
+        }) ? 3.1 : 2.6;
+      }
+      if (c.type === '随从' && snapshot.me.minions.length === 0 && !/嘲讽|突袭|冲锋/.test(c.note)) {
+        const fullText = lookupConstructedCard(c.cardId)?.text || c.note || '';
+        if (/使你的(?:其他)?随从[^。]*?(?:\+\d+\/\+\d+|圣盾)/.test(fullText)) return 2.4;
+      }
       if (c.type === '法术' && foeHasMinions && plainSpellNote(c)) return 2.6;
       return 2;
     };
@@ -2201,7 +2233,19 @@ export function briefAdvice(snapshot: GameSnapshot, opts: AdviceOptions = {}): B
       if (a !== null && plainSpellNote(y)) return -1;
       return 0;
     };
-    const sorted = [...spare].sort((x, y) => rank(x) - rank(y) || y.cost - x.cost || bulkGap(x, y));
+    const avoidList = opts.avoid ?? [];
+    const isAvoided = (c: HandCardView) => Boolean(
+      c.name && avoidList.some((x) => x && (c.name === x || c.name!.includes(x) || x.includes(c.name!))),
+    );
+    const effRank = (c: HandCardView) => rank(c) + (isAvoided(c) && rank(c) < 3 ? 0.95 : 0);
+    const hasOnCurveNonCoin = spare.some(
+      (c) => !c.needsCoin && !isAvoided(c) && rank(c) <= 2 && c.cost === snapshot.me.mana,
+    );
+    const sorted = [...spare].sort((x, y) =>
+      effRank(x) - effRank(y)
+      || (hasOnCurveNonCoin ? Number(x.needsCoin) - Number(y.needsCoin) : 0)
+      || y.cost - x.cost
+      || bulkGap(x, y));
 
     // 首选落在「不值得当普通牌打」那一档(群伤留着清场 / 突袭空场 / 战吼没目标)时,
     // 不能说「按费打」。那三个字的意思就是「正好配上费用,现在下」。
@@ -2255,7 +2299,7 @@ export function briefAdvice(snapshot: GameSnapshot, opts: AdviceOptions = {}): B
     let left = mana - first.cost;
     for (const c of sorted.slice(1)) {
       if (picks.length >= 3) break;
-      if (rank(c) >= 3) continue;
+      if (rank(c) >= 3 || isAvoided(c)) continue;
       if (c.needsCoin) continue;
       if (c.cost > left) continue;
       picks.push(c);
@@ -2864,7 +2908,7 @@ export function buildModelPrompt(s: GameSnapshot, opts: AdviceOptions = {}): str
     s.me.comboActive ? '连击已激活' : '',
     (s.me.imbueCount ?? 0) > 0
       ? `灌注${s.me.imbueCount ?? 0}次${s.me.heroPower?.name ? `(${s.me.heroPower.name})` : ''}`
-      : '',
+      : (s.me.heroPower?.name ? `技能「${s.me.heroPower.name}」${s.me.heroPower.cost}费${s.me.heroPower.note ? `(${s.me.heroPower.note})` : ''}` : ''),
   ].filter(Boolean).join(' · ');
 
   const lines = [
