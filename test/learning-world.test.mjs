@@ -12,7 +12,7 @@ import { briefAdvice, renderAdvice, advise } from '../src/advice.ts';
 import { visibleStateFromSnapshot, PowerLogParser } from '../src/parser.ts';
 import {
   LearningStore, aggregateLearning, buildLearningAdviceContext, classifyDecisions, emptyLearningData,
-  normalizeLearningSettings, parseSpokenPlan, resourceScenarioKey, tradeFaceScenarioKey,
+  normalizeLearningSettings, parseSpokenPlan, resourceScenarioKey, shortHash, tradeFaceScenarioKey,
 } from '../src/learning.ts';
 import { REPLAY_LINES } from './fixture-learning-2026-12-19.mjs';
 
@@ -350,7 +350,7 @@ const STORE_EVENTS = [
   },
   {
     type: 'desktop-pet.self', ts: '2026-12-19T15:33:54.824+08:00', source: 'desktop-pet', senderKey: 'desktop-pet.self',
-    cursor: 119538, contextDelivery: 'archive-only', meta: { kind: 'say', beats: [{ text: '' }] },
+    cursor: 119538, contextDelivery: 'archive-only', meta: { kind: 'say', beats: [{ text: '投身战争 满 9 费砸出去' }] },
     text: '投身战争 满 9 费砸出去：9/9 带圣盾。让它去撞 6/6 的钢铁魔像，盾挡反伤、魔像直接没了；时序幼龙 再打脸 3 点，他就剩 4 血。',
   },
   { type: 'desktop-pet.self', ts: '2026-12-19T15:33:55.000+08:00', source: 'desktop-pet', cursor: 119540, meta: { kind: 'activity', steps: ['end_turn'] }, text: '做了:end_turn' },
@@ -567,6 +567,11 @@ test('World 坏档降级与旧档案不参与；存储清理/工具清空二次�
     assert.equal(noConfirm.ok, false);
     assert.equal(noConfirm.needConfirm, true);
     assert.equal(world.learning.status().totalFacts, 1);
+    // 首击 confirm=true 只进入待确认，不得直接清空；第二次确认才清空
+    const armedPanel = await world.panelInvoke('main', 'learningClear', [true]);
+    assert.equal(armedPanel.ok, false);
+    assert.equal(armedPanel.needConfirm, true);
+    assert.equal(world.learning.status().totalFacts, 1, '面板首次确认不得绕过二次确认');
     const cleared = await world.panelInvoke('main', 'learningClear', [true]);
     assert.equal(cleared.ok, true);
     assert.equal(world.learning.status().totalFacts, 0);
@@ -660,7 +665,7 @@ test('事件库按当前对局时间窗隔离：连续两局同回合号不串�
       return `${m[1]} ${String(hh).padStart(2, '0')}:${m[3]}:${m[4]} ${m[5]}`;
     });
     const mkTurn = (ts, cursor, text) => ({ type: 'hearthstone.turn', source: 'hearthstone', senderKey: 'hearthstone.turn:16', cursor, ts, contextDelivery: 'deliver', meta: {}, text });
-    const mkSay = (ts, cursor, text) => ({ type: 'desktop-pet.self', source: 'desktop-pet', senderKey: 'desktop-pet.self', cursor, ts, meta: { kind: 'say' }, text });
+    const mkSay = (ts, cursor, text) => ({ type: 'desktop-pet.self', source: 'desktop-pet', senderKey: 'desktop-pet.self', cursor, ts, meta: { kind: 'say', beats: [{ text: 'say' }] }, text });
     const events = [
       // 上一局（14:33，同回合号 16）
       mkTurn('2026-12-19T14:33:49.114+08:00', 4001, '第 16 回合,轮到我。\n建议:按费打:火球术(4费 伤害6)'),
@@ -723,6 +728,7 @@ test('学习 allActions 不受 historySize 截断：>200 动作长局仍保留�
     'D 20:00:00.0000000 GameState.DebugPrintPower() -     tag=PLAYER_ID value=1',
     'D 20:00:00.0000000 GameState.DebugPrintPower() - Player EntityID=3 PlayerID=2',
     'D 20:00:00.0000000 GameState.DebugPrintPower() -     tag=PLAYER_ID value=2',
+    'D 20:00:00.0000000 GameState.DebugPrintPower() - TAG_CHANGE Entity=3 tag=CURRENT_PLAYER value=1',
     'D 20:00:00.0000000 GameState.DebugPrintPower() - TAG_CHANGE Entity=3 tag=RESOURCES value=4',
     'D 20:00:00.0000000 GameState.DebugPrintPower() - TAG_CHANGE Entity=3 tag=RESOURCES_USED value=0',
     'D 20:00:00.1000000 GameState.DebugPrintPower() - FULL_ENTITY - Creating ID=68 CardID=CS2_024',
@@ -759,14 +765,378 @@ test('学习 allActions 不受 historySize 截断：>200 动作长局仍保留�
   assert.ok(decisions.some((d) => d.turn === 250 && d.choice === 'commit'), '末回合决策样本仍保留');
 });
 
+test('World 隐私：仅本实例可信 desktop-pet.self say 落盘；普通消息/外 run/未完成/私密标记不入库', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'hs-learn-priv-'));
+  try {
+    const { world } = makeWorld(dir);
+    const secret = 'PRIVACY_MARKER_8c1d';
+    const goodSay = {
+      type: 'desktop-pet.self', source: 'desktop-pet', senderKey: 'desktop-pet.self', cursor: 9002, run: 'runA',
+      ts: '2026-12-19T15:33:54.824+08:00', origin: 'external', contextDelivery: 'archive-only',
+      meta: { kind: 'say', beats: [{ text: '投身战争 满 9 费砸出去' }] },
+      text: `投身战争 满 9 费砸出去：让它去撞 6/6 的钢铁魔像。${secret} 时序幼龙再打脸 3 点`,
+    };
+    const events = [
+      { type: 'hearthstone.turn', source: 'hearthstone', senderKey: 'hearthstone.turn:16', cursor: 9001, run: 'runA', ts: '2026-12-19T15:33:49.114+08:00', contextDelivery: 'deliver', meta: {}, text: STORE_EVENTS[0].text },
+      goodSay,
+      { ...goodSay, cursor: 9003, run: 'runB', ts: '2026-12-19T15:33:55.000+08:00', text: '投身战争 满 9 费砸出去' },
+      { type: 'desktop-pet.message', source: 'desktop-pet', senderKey: 'desktop-pet.message', cursor: 9004, ts: '2026-12-19T15:33:55.100+08:00', meta: { kind: 'say', beats: [{ text: 'say' }] }, text: `普通消息 ${secret}` },
+      { ...goodSay, cursor: 9005, ts: '2026-12-19T15:33:55.200+08:00', meta: { kind: 'say', beats: [] }, text: `未完成 ${secret}` },
+      { ...goodSay, cursor: 9006, ts: '2026-12-19T15:33:55.300+08:00', contextDelivery: 'deliver', text: `未完成投递 ${secret}` },
+    ];
+    attachHost(world, events);
+    world.onLines(REPLAY_LINES, false);
+    await world.chain;
+    const data = world.learning.snapshotData();
+    const speech = data.suggestions.filter((s) => s.source === 'speech');
+    assert.equal(speech.length, 1, '只接受本实例可信 self/say 播报');
+    assert.equal(speech[0].spokenCursor, 9002);
+    assert.equal(speech[0].plan.cards[0].name, '投身战争');
+    assert.equal(speech[0].plan.cards[0].entityId, 49);
+    const raw = JSON.stringify(data);
+    assert.equal(raw.includes(secret), false);
+    assert.equal(raw.includes('普通消息'), false);
+    assert.equal(raw.includes('未完成'), false);
+    assert.equal(raw.includes('盾挡反伤'), false);
+    const file = readFileSync(join(dir, 'hearthstone-learning', 'learning.json'), 'utf8');
+    assert.equal(file.includes(secret), false);
+    assert.equal(file.includes('投身战争 满 9 费砸出去'), false, '播报原文不落盘，仅哈希');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('稳定局键：起手 5 张（含捕获）与无起手捕获/重启回放得到同一 gameId 并去重', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'hs-learn-id-'));
+  try {
+    const insertAt = REPLAY_LINES.findIndex((l) => l.includes('TAG_CHANGE Entity=对手甲#1111 tag=CURRENT_PLAYER value=1')) + 1;
+    const mull = [
+      ...Array.from({ length: 5 }, (_, i) => [
+        `D 15:19:00.100000${i} GameState.DebugPrintPower() - FULL_ENTITY - Creating ID=${201 + i} CardID=CS2_182`,
+        `D 15:19:00.100000${i} GameState.DebugPrintPower() -     tag=CARDTYPE value=MINION`,
+        `D 15:19:00.100000${i} GameState.DebugPrintPower() -     tag=COST value=2`,
+        `D 15:19:00.100000${i} GameState.DebugPrintPower() -     tag=ZONE value=HAND`,
+        `D 15:19:00.100000${i} GameState.DebugPrintPower() -     tag=CONTROLLER value=2`,
+      ]).flat(),
+      "D 15:19:00.9000000 GameState.DebugPrintPower() - TAG_CHANGE Entity=3 tag=MULLIGAN_STATE value=INPUT",
+    ];
+    const prefix = [...REPLAY_LINES.slice(0, insertAt), ...mull];
+    const rest = ["D 15:19:01.0000000 GameState.DebugPrintPower() - TAG_CHANGE Entity=3 tag=MULLIGAN_STATE value=DONE", ...REPLAY_LINES.slice(insertAt)];
+    const variant = [...prefix, ...rest];
+    const { world: w1 } = makeWorld(dir);
+    attachHost(w1, []);
+    w1.onLines(prefix, false);
+    await w1.chain;
+    w1.onLines(rest, false);
+    await w1.chain;
+    assert.equal(w1.learning.status().totalFacts, 1);
+    const fact1 = w1.learning.snapshotData().facts[0];
+    assert.equal(fact1.opening?.cards.length, 5, '实时捕获到 5 张非硬币起手');
+
+    // 重启回放：整批喂不带起手捕获的同局日志（起手捕获为空/无）→ gameId 必须与实时一致并去重
+    const { world: w2 } = makeWorld(dir);
+    attachHost(w2, []);
+    w2.onLines(REPLAY_LINES, false);
+    await w2.chain;
+    assert.equal(w2.learning.status().totalFacts, 1, '同局重启回放必须去重，不因起手捕获不同而累加');
+    const fact2 = w2.learning.snapshotData().facts[0];
+    assert.equal(fact2.gameId, fact1.gameId);
+    assert.equal(w2.parser.mulliganFacts(), null, '无起手窗口回放不伪造起手捕获');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('竞技场卡组指纹隔离：竞技场只跟 arenaDeck，无则 unknown，绝不拿导入构造码覆盖', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'hs-learn-arena-'));
+  try {
+    const { world } = makeWorld(dir);
+    world.myDecks = { activeId: 'd1', decks: [{ id: 'd1', code: 'IMPORTED_CONSTRUCTED_CODE', name: '测试', heroClass: '战士', deck: {}, savedAt: '' }] };
+    world.arenaDeck = ['CS2_029', 'CS2_024', 'CS2_023'];
+    const arenaSnap = { meta: { gameType: 'GT_ARENA', formatType: '' }, opponent: { heroClass: '战士' } };
+    const arenaScope = world.learningScope(arenaSnap);
+    assert.equal(arenaScope.deckFingerprint, shortHash('CS2_029,CS2_024,CS2_023', 16));
+    assert.notEqual(arenaScope.deckFingerprint, shortHash('IMPORTED_CONSTRUCTED_CODE', 16));
+    world.arenaDeck = [];
+    assert.equal(world.learningScope(arenaSnap).deckFingerprint, 'unknown', '竞技场无 arenaDeck 时 unknown，不用导入码');
+    const rankedSnap = { meta: { gameType: 'GT_RANKED', formatType: 'FT_STANDARD' }, opponent: { heroClass: '战士' } };
+    assert.equal(world.learningScope(rankedSnap).deckFingerprint, shortHash('IMPORTED_CONSTRUCTED_CODE', 16));
+    const unknownSnap = { meta: { gameType: 'UNKNOWN', formatType: '' }, opponent: { heroClass: '战士' } };
+    assert.equal(world.learningScope(unknownSnap).deckFingerprint, 'unknown');
+    // 同一用户不同座位同桶（profileKey 用稳定本地用户键，不含 local:1/2）
+    assert.equal(arenaScope.profileKey, 'local-user');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('未知结局不参与学习；断线/重连粘性污染后即使结束恢复也不计样本（同批/分批）', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'hs-learn-unknown-'));
+  try {
+    const { world } = makeWorld(dir);
+    attachHost(world, []);
+    const noResult = REPLAY_LINES.filter((l) => !l.includes('tag=PLAYSTATE'));
+    world.onLines(noResult, false);
+    await world.chain;
+    const data = world.learning.snapshotData();
+    assert.equal(data.facts.length, 1);
+    assert.equal(data.facts[0].eligible, false);
+    assert.equal(data.facts[0].excludedReason, 'unknown_result');
+    assert.equal(data.results[0].result, 'unknown');
+    assert.equal(world.learning.status().eligibleGames, 0, '未知结局不计学习样本');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+
+  // 重连锚点（进程内重连 / 同批出现 router 恢复事件）：即使本批结束 context 已 FULL/NONE 也不得计学习
+  const dir2 = mkdtempSync(join(tmpdir(), 'hs-learn-reconnect-'));
+  try {
+    const { world, nowRef } = makeWorld(dir2);
+    attachHost(world, []);
+    // 先正常进入一局中段；中间分批出现重连恢复状态，随后恢复 FULL/NONE 再结算（分批/同批粘性都要保持污染）
+    const cut1 = REPLAY_LINES.findIndex((l) => l.includes('TAG_CHANGE Entity=GameEntity tag=TURN value=14'));
+    const cut2 = REPLAY_LINES.findIndex((l) => l.includes('TAG_CHANGE Entity=GameEntity tag=TURN value=17'));
+    world.onLines(REPLAY_LINES.slice(0, cut1), false);
+    await world.chain;
+    world.router.context.recovery.syncStatus = 'RECOVERED_PARTIAL';
+    world.router.context.recovery.recoveryReason = 'IN_PROCESS_RECONNECT';
+    world.onLines(REPLAY_LINES.slice(cut1, cut2), false);
+    await world.chain;
+    // 即使结束时 context 已恢复 FULL/NONE，本局仍保持不可学（粘性）
+    world.router.context.recovery.syncStatus = 'FULL';
+    world.router.context.recovery.recoveryReason = 'NONE';
+    world.onLines(REPLAY_LINES.slice(cut2), false);
+    await world.chain;
+    const data = world.learning.snapshotData();
+    const last = data.facts[data.facts.length - 1];
+    assert.ok(last, '应留下可核事实');
+    assert.equal(last.eligible, false, '重连/中途恢复后的局不得计学习样本');
+    assert.match(last.excludedReason ?? '', /recovery|reconnect|partial|mid_game|unknown/, '标明不可用原因');
+    assert.equal(world.learning.status().eligibleGames, 0);
+  } finally { rmSync(dir2, { recursive: true, force: true }); }
+});
+
+test('清空二次确认：首次 confirm=true 只待确认、30 秒内第二次才清空、超时失效；局中清空重启不回填', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'hs-learn-confirm-'));
+  try {
+    const { world, nowRef } = makeWorld(dir);
+    attachHost(world, []);
+    world.onLines(REPLAY_LINES, false);
+    await world.chain;
+    const learnTool = world.tools().find((t) => t.name === 'hearthstone_learning');
+    // 首次 inspect confirm=true 不得直接清空
+    const first = (await learnTool.handler({ action: 'clear', confirm: true }, { log: console })).text;
+    assert.match(first, /二次确认/);
+    assert.equal(world.learning.status().totalFacts, 1, '首次 confirm=true 不得绕过二次确认');
+    // 超时失效（30s 窗口）：超时后再次 confirm=true 仅重新待确认
+    nowRef.t += 31_000;
+    const expired = (await learnTool.handler({ action: 'clear', confirm: true }, { log: console })).text;
+    assert.match(expired, /二次确认/);
+    assert.equal(world.learning.status().totalFacts, 1, '超时后需重新两次确认');
+    // 30 秒内第二次才清空
+    const second = (await learnTool.handler({ action: 'clear', confirm: true }, { log: console })).text;
+    assert.match(second, /已清空/);
+    assert.equal(world.learning.status().totalFacts, 0);
+
+    // 面板首击同样只待确认，第二次才清空（独立目录新实例）
+    const dirPanel = mkdtempSync(join(tmpdir(), 'hs-learn-confirm-panel-'));
+    try {
+      const { world: wp } = makeWorld(dirPanel);
+      attachHost(wp, []);
+      wp.onLines(REPLAY_LINES, false);
+      await wp.chain;
+      const p1 = await wp.panelInvoke('main', 'learningClear', [true]);
+      assert.equal(p1.ok, false);
+      assert.equal(p1.needConfirm, true);
+      assert.equal(wp.learning.status().totalFacts, 1, '面板首击 confirm 不得直接清空');
+      const p2 = await wp.panelInvoke('main', 'learningClear', [true]);
+      assert.equal(p2.ok, true);
+      assert.equal(wp.learning.status().totalFacts, 0);
+    } finally { rmSync(dirPanel, { recursive: true, force: true }); }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+
+  // 局中清空后重启：当前进行中局 id 必须写入持久清空屏障，重放结束后不复活；新开局仍可学
+  const dir2 = mkdtempSync(join(tmpdir(), 'hs-learn-midclear-'));
+  try {
+    const { world: w1 } = makeWorld(dir2);
+    attachHost(w1, []);
+    const cut = REPLAY_LINES.findIndex((l) => l.includes('TAG_CHANGE Entity=GameEntity tag=TURN value=17'));
+    w1.onLines(REPLAY_LINES.slice(0, cut), false);
+    await w1.chain;
+    assert.equal(w1.parser.inGame, true);
+    const activeId = w1.currentLearningGameId();
+    assert.ok(activeId);
+    const learnTool = w1.tools().find((t) => t.name === 'hearthstone_learning');
+    await learnTool.handler({ action: 'clear', confirm: true }, { log: console });
+    const second = (await learnTool.handler({ action: 'clear', confirm: true }, { log: console })).text;
+    assert.match(second, /已清空/);
+    assert.ok(w1.learning.snapshotData().clearedIds.includes(activeId), '局中清空把当前局 id 写入清空屏障');
+
+    // 重启后重放完整同一局：不得复活任何事实/建议
+    const { world: w2 } = makeWorld(dir2);
+    attachHost(w2, []);
+    w2.onLines(REPLAY_LINES, false);
+    await w2.chain;
+    const d2 = w2.learning.snapshotData();
+    assert.equal(d2.facts.length, 0, '局中清空后重启回放同一局不得复活');
+    assert.equal(d2.suggestions.length, 0);
+    assert.equal(w2.learning.status().totalFacts, 0);
+
+    // 清空后的新开局（不同 CREATE_GAME 时间戳）仍可学习
+    const shifted = REPLAY_LINES.map((l) => {
+      const m = /^([A-Z]) (\d{2}):(\d{2}):(\d{2}(?:\.\d+)?) (.*)$/.exec(l);
+      if (!m) return l;
+      const hh = (Number(m[2]) + 1) % 24;
+      return `${m[1]} ${String(hh).padStart(2, '0')}:${m[3]}:${m[4]} ${m[5]}`;
+    });
+    w2.onLines(shifted, false);
+    await w2.chain;
+    assert.equal(w2.learning.status().totalFacts, 1, '清空后新开局仍可学');
+  } finally { rmSync(dir2, { recursive: true, force: true }); }
+});
+
+test('暂停：不采集不引用不写学习快照；工具/面板不展示旧统计；恢复只学新局、局中暂停恢复仍跳过', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'hs-learn-pause-'));
+  try {
+    const { world, cfg, nowRef } = makeWorld(dir);
+    attachHost(world, []);
+    world.onLines(REPLAY_LINES, false);
+    await world.chain;
+    const file = join(dir, 'hearthstone-learning', 'learning.json');
+    const beforeBytes = readFileSync(file, 'utf8');
+    const gameId1 = world.learning.snapshotData().facts[0].gameId;
+
+    cfg.learningEnabled = false;
+    // 工具/面板/复盘都不展示旧统计或旧复盘
+    const learnTool = world.tools().find((t) => t.name === 'hearthstone_learning');
+    const status = (await learnTool.handler({}, { log: console })).text;
+    assert.match(status, /已暂停/);
+    assert.equal(status.includes(gameId1), false, '暂停状态不读取/展示旧对局列表');
+    assert.equal(status.includes('达标偏好'), false);
+    assert.match((await learnTool.handler({ action: 'evidence' }, { log: console })).text, /已暂停/);
+    assert.match((await learnTool.handler({ action: 'review' }, { log: console })).text, /已暂停/);
+    const panel = await world.panelInvoke('main', 'status', []);
+    assert.equal(panel.status.learning.enabled, false);
+    assert.equal(panel.status.learning.eligibleGames, 0);
+    assert.equal(panel.status.learning.preferenceCount, 0);
+    assert.equal(panel.status.learning.strategyCount, 0);
+    assert.equal(panel.advice === null || !panel.advice.text.includes('学习依据'), true);
+    const lastGame = (await world.tools().find((t) => t.name === 'hearthstone_last_game').handler({}, { log: console })).text;
+    assert.equal(lastGame.includes('复盘对照'), false, '暂停不读旧学习复盘');
+    assert.equal(world.learningAdviceContext(world.lastSnapshot), undefined);
+
+    const shiftHour = (lines) => lines.map((l) => {
+      const m = /^([A-Z]) (\d{2}):(\d{2}):(\d{2}(?:\.\d+)?) (.*)$/.exec(l);
+      if (!m) return l;
+      const hh = (Number(m[2]) + 1) % 24;
+      return `${m[1]} ${String(hh).padStart(2, '0')}:${m[3]}:${m[4]} ${m[5]}`;
+    });
+    // 暂停期间完成一局：不写任何学习快照、文件字节不变
+    nowRef.t += 3_600_000;
+    world.onLines(shiftHour(REPLAY_LINES), false);
+    await world.chain;
+    assert.equal(world.learning.status().totalFacts, 1, '暂停期间不采集新局');
+    assert.equal(readFileSync(file, 'utf8'), beforeBytes, '暂停期间学习文件字节不变');
+
+    // 恢复后只学新开局
+    cfg.learningEnabled = true;
+    const g3 = shiftHour(shiftHour(REPLAY_LINES));
+    world.onLines(g3, false);
+    await world.chain;
+    assert.equal(world.learning.status().totalFacts, 2, '恢复后只学恢复后的新局');
+
+    // 局中暂停→恢复→结束：整局仍不得补记
+    cfg.learningEnabled = true;
+    const g4 = shiftHour(shiftHour(shiftHour(REPLAY_LINES)));
+    const cut = g4.findIndex((l) => l.includes('tag=TURN value=17'));
+    world.onLines(g4.slice(0, cut), false);
+    await world.chain;
+    await world.panelInvoke('main', 'learning', [false]);
+    assert.equal(cfg.learningEnabled, false);
+    await world.panelInvoke('main', 'learning', [true]);
+    assert.equal(cfg.learningEnabled, true);
+    world.onLines(g4.slice(cut), false);
+    await world.chain;
+    assert.equal(world.learning.status().totalFacts, 2, '暂停中的局恢复后不得补记');
+    const ids = world.learning.snapshotData().facts.map((f) => f.gameId);
+    assert.equal(ids.length, 2);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('完整建议工具与简报一致：空画像不变；相反偏好调整候选/首选；资源 commit/hold 顺序；斩杀生存优先', () => {
+  const emptyCtx = buildLearningAdviceContext(emptyLearningData(), SETTINGS, SCOPE, visibleStateFromSnapshot(SNAP_TRADE));
+  const fullBase = advise(SNAP_TRADE);
+  const fullEmpty = advise(SNAP_TRADE, { learning: emptyCtx });
+  assert.deepEqual(fullEmpty.candidates, fullBase.candidates);
+  assert.equal(renderAdvice(fullEmpty, SNAP_TRADE), renderAdvice(fullBase, SNAP_TRADE));
+  assert.equal(fullEmpty.learningLead, undefined);
+
+  // 4/5 先打脸偏好：完整工具候选首选打脸，renderAdvice 把偏好方案前置，简报同步
+  const faceData = dataWith(SNAP_TRADE, 'face', 5);
+  faceData.facts[4] = { ...faceData.facts[4], actions: [{ ...faceData.facts[4].actions[0], targetKind: 'minion', targetEntityId: 2 }] };
+  const ctxFace = buildLearningAdviceContext(faceData, SETTINGS, SCOPE, visibleStateFromSnapshot(SNAP_TRADE));
+  const briefFace = briefAdvice(SNAP_TRADE, { learning: ctxFace });
+  const fullFace = advise(SNAP_TRADE, { learning: ctxFace });
+  assert.match(briefFace.text, /直接打脸/);
+  assert.match(fullFace.candidates[0], /按你的习惯.*直接打脸/);
+  assert.ok(fullFace.learningLead && /直接打脸/.test(fullFace.learningLead));
+  assert.ok((fullFace.learningNotes ?? []).length <= 2);
+  const renderedFace = renderAdvice(fullFace, SNAP_TRADE);
+  assert.match(renderedFace, /【按你的习惯优先】/);
+  assert.ok(renderedFace.indexOf('直接打脸') < renderedFace.indexOf('有利交换'), '偏好打脸方案必须排在交换候选前');
+  assert.equal(fullFace.candidates[0].startsWith('先换'), false);
+
+  // 4/5 先解场偏好：完整工具首选先换
+  const clearData = dataWith(SNAP_TRADE, 'clear', 5);
+  clearData.facts[4] = { ...clearData.facts[4], actions: [{ ...clearData.facts[4].actions[0], targetKind: 'hero' }] };
+  const ctxClear = buildLearningAdviceContext(clearData, SETTINGS, SCOPE, visibleStateFromSnapshot(SNAP_TRADE));
+  const briefClear = briefAdvice(SNAP_TRADE, { learning: ctxClear });
+  const fullClear = advise(SNAP_TRADE, { learning: ctxClear });
+  assert.match(briefClear.text, /先换/);
+  assert.match(fullClear.candidates[0], /按你的习惯.*先换/);
+  assert.match(renderAdvice(fullClear, SNAP_TRADE), /【按你的习惯优先】[\s\S]*先换/);
+
+  // 资源偏好：commit 候选顺序把寒冰箭前置、hold 把冰风雪人前置，不把非资源叫资源
+  const commitData = dataWithResource(SNAP_RESOURCE, 'commit');
+  commitData.facts[4] = { ...commitData.facts[4], actions: [{ ...commitData.facts[4].actions[0], kind: 'attack', cardId: 'X9', cardName: '我方兵', entityId: 9 }] };
+  const ctxCommit = buildLearningAdviceContext(commitData, SETTINGS, SCOPE, visibleStateFromSnapshot(SNAP_RESOURCE));
+  const fullCommit = advise(SNAP_RESOURCE, { learning: ctxCommit });
+  const commitList = fullCommit.candidates.find((c) => c.startsWith('打得出的牌')) ?? '';
+  assert.ok(commitList.indexOf('寒冰箭') < commitList.indexOf('冰风雪人'), 'commit 候选列表资源牌前置');
+  assert.match(fullCommit.learningLead ?? '', /交出资源牌「寒冰箭」/);
+  assert.doesNotMatch(fullCommit.learningLead ?? '', /冰风雪人/);
+
+  const holdData = dataWithResource(SNAP_RESOURCE, 'hold');
+  holdData.facts[4] = { ...holdData.facts[4], actions: [{ ...holdData.facts[4].actions[0], kind: 'play', cardId: 'CS2_024', cardName: '寒冰箭', entityId: 2 }] };
+  const ctxHold = buildLearningAdviceContext(holdData, SETTINGS, SCOPE, visibleStateFromSnapshot(SNAP_RESOURCE));
+  const fullHold = advise(SNAP_RESOURCE, { learning: ctxHold });
+  const holdList = fullHold.candidates.find((c) => c.startsWith('打得出的牌') || c.startsWith('打得出的牌 ')) ?? '';
+  assert.ok(holdList.indexOf('冰风雪人') < holdList.indexOf('寒冰箭'), 'hold 候选列表资源牌后置');
+  assert.match(fullHold.learningLead ?? '', /保留资源牌/);
+
+  // 斩杀优先：偏好不覆盖斩杀
+  const lethalFace = dataWith(SNAP_LETHAL, 'face', 5);
+  lethalFace.facts[4] = { ...lethalFace.facts[4], actions: [{ ...lethalFace.facts[4].actions[0], targetKind: 'minion', targetEntityId: 2 }] };
+  const ctxLethal = buildLearningAdviceContext(lethalFace, SETTINGS, SCOPE, visibleStateFromSnapshot(SNAP_LETHAL));
+  const fullLethal = advise(SNAP_LETHAL, { learning: ctxLethal });
+  assert.match(fullLethal.candidates[0], /^可以斩杀/);
+  assert.equal(fullLethal.learningLead, undefined);
+  assert.ok((fullLethal.learningNotes ?? []).some((n) => /偏好不覆盖斩杀/.test(n)));
+  assert.match(briefAdvice(SNAP_LETHAL, { learning: ctxLethal }).text, /^能斩杀:/);
+
+  // 生存危险优先：偏好不覆盖危险处理
+  const dangerFace = dataWith(SNAP_DANGER, 'face', 5);
+  const ctxDanger = buildLearningAdviceContext(dangerFace, SETTINGS, SCOPE, visibleStateFromSnapshot(SNAP_DANGER));
+  const fullDanger = advise(SNAP_DANGER, { learning: ctxDanger });
+  assert.match(fullDanger.candidates[0], /^危险:/);
+  assert.equal(fullDanger.learningLead, undefined);
+  assert.ok((fullDanger.learningNotes ?? []).some((n) => /偏好不覆盖生存/.test(n)));
+  assert.match(briefAdvice(SNAP_DANGER, { learning: ctxDanger }).text, /^危险:/);
+});
+
 test('解析播报方案不泄漏原文：只抽结构化牌名/动作/目标名', () => {
   const plan = parseSpokenPlan(
     '投身战争 满 9 费砸出去，让它去撞 6/6 的钢铁魔像，然后时序幼龙再打脸。',
     [{ id: 49, cardId: 'BE_142', name: '投身战争', cost: 9 }],
+    { oppBoard: [{ id: 158, cardId: 'BE_561t', name: '钢铁魔像', atk: 6, health: 6 }] },
   );
   assert.deepEqual(plan.cards, [{ name: '投身战争', cardId: 'BE_142', entityId: 49 }]);
   assert.ok(plan.actions.includes('trade'));
   assert.ok(plan.actions.includes('face'));
   assert.equal(plan.targetName, '钢铁魔像');
+  assert.equal(plan.targetEntityId, 158);
+  assert.equal(plan.targetCardId, 'BE_561t');
   assert.equal(JSON.stringify(plan).includes('满 9 费砸出去'), false);
 });

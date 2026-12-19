@@ -1140,19 +1140,24 @@ function mount(ctx) {
     } catch (err) { showError(err); }
   }, { signal: ctx.signal });
   learningClearBtn.addEventListener('click', async () => {
-    if (!learningClearArmed) {
-      learningClearArmed = true;
-      learningClearBtn.textContent = t.learningConfirm;
-      if (learningClearTimer) clearTimeout(learningClearTimer);
-      learningClearTimer = setTimeout(() => { learningClearArmed = false; learningClearBtn.textContent = t.learningClear; }, 4000);
-      return;
-    }
-    learningClearArmed = false;
-    if (learningClearTimer) clearTimeout(learningClearTimer);
+    // 首击也调用服务端 arm（服务端要求 30 秒内二次确认才真正清空），不依赖前端本地状态。
     try {
       const res = await ctx.invoke('learningClear', [true]);
       apply(res);
-      if (res && res.message) learningMsg.textContent = t.learningCleared;
+      if (res && res.ok) {
+        learningClearArmed = false;
+        if (learningClearTimer) clearTimeout(learningClearTimer);
+        learningClearBtn.textContent = t.learningClear;
+        learningMsg.textContent = t.learningCleared;
+        return;
+      }
+      if (res && res.needConfirm) {
+        learningClearArmed = true;
+        learningClearBtn.textContent = t.learningConfirm;
+        if (res.message) learningMsg.textContent = String(res.message).slice(0, 160);
+        if (learningClearTimer) clearTimeout(learningClearTimer);
+        learningClearTimer = setTimeout(() => { learningClearArmed = false; learningClearBtn.textContent = t.learningClear; }, 30000);
+      }
     } catch (err) { showError(err); }
   }, { signal: ctx.signal });
 

@@ -156,10 +156,12 @@ export interface StoredResult {
 
 export interface AdvicePlan {
   kind: 'lethal' | 'danger' | 'trade' | 'develop' | 'hold' | 'idle' | 'unknown';
-  cards: { name: string; cardId?: string; entityId?: number }[];
+  cards: { name: string; cardId?: string; entityId?: number; ambiguous?: boolean }[];
   actions: string[];
-  /** 播报里明确提到的随从目标名（如「撞 6/6 的钢铁魔像」→ 钢铁魔像），用于核验目标是否在场。 */
+  /** 播报里明确提到且当时可见场面确实存在的随从目标（实际卡名/实体/卡Id）；不匹配则丢弃。 */
   targetName?: string;
+  targetEntityId?: number;
+  targetCardId?: string;
 }
 
 export interface AdviceComparison {
@@ -219,7 +221,8 @@ export interface ScopeContext {
 
 export function scopeContextFromFact(fact: StoredFact): ScopeContext {
   return {
-    profileKey: normalizeDimension(fact.profileKey || (fact.localPlayerId !== 'unknown' ? `local:${fact.localPlayerId}` : 'unknown')),
+    // 新写事实用稳定本地用户键（不按座位）；旧存储里的 local:1/local:2 只做兼容读取。
+    profileKey: normalizeDimension(fact.profileKey || 'unknown'),
     mode: normalizeDimension(fact.mode),
     deckFingerprint: normalizeDimension(fact.deckFingerprint),
     oppClass: normalizeDimension(fact.oppClass),
@@ -240,7 +243,10 @@ export function scopeKeyOf(scope: ScopeContext): string {
 export interface LearningData {
   schemaVersion: number;
   clearedAt?: string | null;
+  /** 清空屏障：清空/局中清空时当前局与库内已见局都会持久记在这里，旧补报不复活。 */
   clearedIds: string[];
+  /** 滚动淘汰/已见墓碑：被第 201 局淘汰的旧局 id，补报/回放不重新入库。 */
+  retiredIds: string[];
   excluded: string[];
   facts: StoredFact[];
   results: StoredResult[];
@@ -255,6 +261,7 @@ export function emptyLearningData(): LearningData {
     schemaVersion: LEARNING_SCHEMA_VERSION,
     clearedAt: null,
     clearedIds: [],
+    retiredIds: [],
     excluded: [],
     facts: [],
     results: [],
@@ -417,12 +424,13 @@ export function classifyDecisions(fact: StoredFact): DecisionSample[] {
   const out: DecisionSample[] = [];
   const actions = fact.actions ?? [];
 
-  // 1) 起手留换
+  // 1) 起手留换（硬币是后手补偿，不是可留换起手牌，防御性排除）
   if (fact.opening && Array.isArray(fact.opening.cards) && fact.opening.cards.length) {
+    const openingCards = fact.opening.cards.filter((c) => !isCoinCardId(c.cardId));
     const counts = new Map<string, number>();
-    for (const c of fact.opening.cards) counts.set(c.cardId, (counts.get(c.cardId) ?? 0) + 1);
+    for (const c of openingCards) counts.set(c.cardId, (counts.get(c.cardId) ?? 0) + 1);
     let seq = 0;
-    for (const c of fact.opening.cards) {
+    for (const c of openingCards) {
       seq += 1;
       if (c.kept === null || c.kept === undefined) continue;
       const first = fact.opening.first === null || fact.opening.first === undefined ? null : fact.opening.first === true;
@@ -436,21 +444,24 @@ export function classifyDecisions(fact: StoredFact): DecisionSample[] {
     }
   }
 
-  // 2) 解场或打脸
+  // 2) 解场或打脸：必须以「首次攻击动作的 stateBefore」判定当时可见目标/嘲讽/我方回合；
+  //    不能用更早出牌动作的快照（出牌后对手才有的嘲讽必须算强制交换，不算主动解场）。
   for (const turn of turnList(actions, fact.turnStates)) {
     const myAttacks = actions.filter((a) => a.who === 'me' && a.kind === 'attack' && a.turn === turn);
     if (!myAttacks.length) continue;
-    const state = stateAtTurn(actions, fact.turnStates, turn);
-    if (!state) continue;
+    const first = myAttacks
+      .filter((a) => a.targetKind === 'hero' || a.targetKind === 'minion')
+      .sort((a, b) => a.seq - b.seq)[0];
+    if (!first) continue;
+    const state = first.stateBefore ?? stateAtTurn(actions, fact.turnStates, turn);
+    if (!state || !state.isMyTurn) continue;
     const oppMinions = state.oppBoard ?? [];
     if (!oppMinions.length) continue;
-    // 对手有嘲讽：攻击被强制导向嘲讽/无法直接选脸，不计偏好样本
+    // 攻击时对手有嘲讽：攻击被强制导向嘲讽/无法直接选脸，不计主动解场/打脸偏好
     if (oppMinions.some((m) => m.taunt)) continue;
     const myAttacker = (state.myBoard ?? []).some((m) => m.canAttack !== false && m.atk > 0)
       || (state.myHeroCanAttack === true && (state.myHeroAttack ?? 0) > 0);
     if (!myAttacker) continue;
-    const first = myAttacks.find((a) => a.targetKind === 'hero' || a.targetKind === 'minion');
-    if (!first) continue;
     const choice = first.targetKind === 'hero' ? 'face' : 'clear';
     out.push({
       category: 'trade_face',
@@ -465,7 +476,8 @@ export function classifyDecisions(fact: StoredFact): DecisionSample[] {
   for (const turn of turnList(actions, fact.turnStates)) {
     const state = stateAtTurn(actions, fact.turnStates, turn);
     if (!state || !state.myHand?.length) continue;
-    // 只有我方回合的行动快照才作为回合起点；state.turn 对不上时不超过 1 回合误差也拒绝
+    // 只统计我方回合（对手回合即使可见可操作牌也不产 hold 样本）；回合号对不上拒绝
+    if (!state.isMyTurn) continue;
     if (state.turn !== turn) continue;
     // 硬币/已生成牌只要在手里也可能是可主动打出的资源牌，不按 created 排除（自动施放在出手动作上排除）。
     const hand = state.myHand.slice();
@@ -654,6 +666,18 @@ export function aggregateLearning(data: LearningData, settings: LearningSettings
       unknown: sg.unknown,
       displayable: games >= settings.minStrategyGames,
     });
+  }
+  // 同场景多条路线时，只有全部已观察路线都达到门槛才展示（10/9 两条都不展示，10/10 才可观察）
+  const stratGroups = new Map<string, StrategyStat[]>();
+  for (const st of strategies) {
+    const k = `${st.scopeKey}|${st.category}|${st.scenarioKey}`;
+    const list = stratGroups.get(k) ?? [];
+    list.push(st);
+    stratGroups.set(k, list);
+  }
+  for (const list of stratGroups.values()) {
+    const allEnough = list.every((x) => x.games >= settings.minStrategyGames);
+    for (const st of list) st.displayable = list.length === 1 ? st.games >= settings.minStrategyGames : allEnough;
   }
   strategies.sort((a, b) => a.scopeKey.localeCompare(b.scopeKey) || a.category.localeCompare(b.category) || a.scenarioKey.localeCompare(b.scenarioKey) || a.route.localeCompare(b.route));
 
@@ -850,7 +874,7 @@ export function parseAdviceTextPlan(text: string): AdvicePlan {
   if (/能斩杀/.test(src)) { kind = 'lethal'; actions.push('lethal'); }
   if (/危险[:：]/.test(src)) { if (kind === 'unknown') kind = 'danger'; actions.push('hold'); }
   if (/打脸|砸脸|走脸|抢脸/.test(src)) actions.push('face');
-  if (/留着|别乱花|别急着|先别/.test(src)) actions.push('hold');
+  if (/留着|别乱花|别急着|先别/.test(src)) { actions.push('hold'); if (kind === 'unknown') kind = 'hold'; }
   if (/换掉|换牌|留牌/.test(src)) actions.push('mulligan');
   const keepLine = /建议留\s*([^，。\n；]+)/.exec(src);
   if (keepLine) {
@@ -869,19 +893,57 @@ export function parseAdviceTextPlan(text: string): AdvicePlan {
   return { kind, cards: uniqCards, actions: [...new Set(actions)] };
 }
 
-/** 从真实播报文本抽结构化方案：只认当时可见手牌里的牌名 + 动作意图；不保留原文。 */
-export function parseSpokenPlan(text: string, visibleHand: readonly VisibleHandCardState[]): AdvicePlan {
+/** 严格白名单：只接受本机桌宠自身发出的成功 say 播报，排除消息/未完成/其他实例事件。 */
+export function isTrustedSpokenSay(s: {
+  type?: string; source?: string; senderKey?: string; text?: string; origin?: string; contextDelivery?: string;
+  meta?: Record<string, unknown>;
+}): boolean {
+  if (!s || typeof s.text !== 'string' || !s.text.trim()) return false;
+  if (s.source !== 'desktop-pet') return false;
+  if (s.type !== 'desktop-pet.self') return false;
+  if (s.senderKey !== undefined && s.senderKey !== 'desktop-pet.self') return false;
+  if (s.origin !== undefined && s.origin !== 'external') return false;
+  if (s.contextDelivery !== undefined && s.contextDelivery !== 'archive-only') return false;
+  const meta = s.meta;
+  if (!meta || meta.kind !== 'say') return false;
+  const beats = meta.beats;
+  if (!Array.isArray(beats) || beats.length === 0) return false;
+  return beats.some((x) => x && typeof (x as { text?: unknown }).text === 'string' && (x as { text: string }).text.trim().length > 0);
+}
+
+/**
+ * 从真实播报文本抽结构化方案：只认当时可见手牌里的牌名/卡Id；目标必须能在当时可见场面找到对应随从，
+ * 否则丢弃（任何任意原文/标记都不得落盘）。只保存结构化牌名/实体/卡Id/动作意图。
+ */
+export function parseSpokenPlan(
+  text: string,
+  visibleHand: readonly VisibleHandCardState[],
+  visible?: { oppBoard?: readonly VisibleMinionState[]; myBoard?: readonly VisibleMinionState[] },
+): AdvicePlan {
   const src = String(text ?? '');
-  const cards: { name: string; cardId?: string; entityId?: number }[] = [];
-  const hand = [...visibleHand]
-    .filter((c) => c.cardId && !isCoinCardId(c.cardId))
-    .sort((a, b) => (b.name?.length ?? 0) - (a.name?.length ?? 0));
+  const cards: { name: string; cardId?: string; entityId?: number; ambiguous?: boolean }[] = [];
+  const hand = [...visibleHand].filter((c) => c.cardId && !isCoinCardId(c.cardId));
+  const seenNames = new Set<string>();
+  // 按可见手牌名字最长优先；同名多实例（同名双持）标记 ambiguous，不随便取第一个 entityId
+  const groups: { name: string; matches: VisibleHandCardState[] }[] = [];
   for (const h of hand) {
-    const name = h.name || cardName(h.cardId) || '';
-    if (!name || name.length < 2) continue;
-    if (!src.includes(name)) continue;
-    if (cards.some((c) => sameCardName(c.name, name))) continue;
-    cards.push({ name, cardId: h.cardId, entityId: h.id });
+    const display = h.name || cardName(h.cardId) || '';
+    if (!display || display.length < 2) continue;
+    const key = display.replace(/\s+/g, '');
+    if (seenNames.has(key)) continue;
+    seenNames.add(key);
+    groups.push({ name: display, matches: hand.filter((x) => (x.name || cardName(x.cardId) || '').replace(/\s+/g, '') === key) });
+  }
+  groups.sort((x, y) => y.name.length - x.name.length);
+  for (const g of groups) {
+    if (!src.includes(g.name)) continue;
+    if (cards.some((c) => sameCardName(c.name, g.name))) continue;
+    if (g.matches.length > 1) {
+      cards.push({ name: g.name, cardId: g.matches[0].cardId, ambiguous: true });
+    } else {
+      const h = g.matches[0];
+      cards.push({ name: g.name, cardId: h.cardId, entityId: h.id });
+    }
   }
   const actions: string[] = [];
   if (/斩杀|秒了|够斩/.test(src)) actions.push('lethal');
@@ -895,39 +957,60 @@ export function parseSpokenPlan(text: string, visibleHand: readonly VisibleHandC
   else if (actions.includes('trade')) kind = 'trade';
   else if (actions.includes('hold')) kind = 'hold';
   else if (cards.length) kind = 'develop';
-  // 目标名：明确「撞…的 X」时记下，供目标合法性核验（不存整段文本）
+
+  // 目标：只接受当时可见场面真实存在的随从（按卡名/卡Id匹配）；匹配不到（含任意标记）直接丢弃。
   let targetName: string | undefined;
-  const tm = /撞[^，。,.]*?的\s*([^\s，。,.、；;]{2,12})/.exec(src);
-  if (tm && tm[1]) targetName = tm[1].replace(/[，。,.、；;]$/g, '');
-  return { kind, cards, actions: [...new Set(actions)], ...(targetName ? { targetName } : {}) };
+  let targetEntityId: number | undefined;
+  let targetCardId: string | undefined;
+  const boards = [...(visible?.oppBoard ?? []), ...(visible?.myBoard ?? [])];
+  const tm = /撞[^，。,.]*?的\s*([^\s，。,.、；;]{1,24})/.exec(src);
+  if (tm && tm[1] && boards.length) {
+    const candidate = tm[1].replace(/[，。,.、；;]$/g, '');
+    const hit = boards.find((m) => sameCardName(m.name || cardName(m.cardId), candidate));
+    if (hit) {
+      targetName = hit.name || cardName(hit.cardId) || candidate;
+      targetEntityId = hit.id;
+      targetCardId = hit.cardId;
+    }
+  }
+  return {
+    kind,
+    cards,
+    actions: [...new Set(actions)],
+    ...(targetName ? { targetName, targetEntityId, targetCardId } : {}),
+  };
 }
 
 function enrichPlan(plan: AdvicePlan, state: VisibleState | null): AdvicePlan {
   if (!state) return plan;
   const hand = state.myHand ?? [];
-  const board = [...(state.myBoard ?? []), ...(state.oppBoard ?? [])];
-  return {
-    ...plan,
-    cards: plan.cards.map((c) => {
-      if (c.entityId !== undefined || !c.name) return c;
-      const inHand = hand.find((h) => (h.cardId && c.cardId && h.cardId === c.cardId) || sameCardName(h.name || cardName(h.cardId), c.name));
-      if (inHand) return { ...c, cardId: c.cardId ?? inHand.cardId, entityId: inHand.id };
-      const onBoard = board.find((m) => (m.cardId && c.cardId && m.cardId === c.cardId) || sameCardName(m.name || cardName(m.cardId), c.name));
-      if (onBoard) return { ...c, cardId: c.cardId ?? onBoard.cardId };
-      return c;
-    }),
-  };
+  const cards = plan.cards.map((c) => {
+    if (c.ambiguous) return c;
+    const matches = hand.filter((h) =>
+      (c.entityId !== undefined && h.id === c.entityId)
+      || (c.cardId && h.cardId === c.cardId)
+      || sameCardName(h.name || cardName(h.cardId), c.name));
+    if (matches.length > 1) {
+      const { entityId: _drop, ...rest } = c;
+      return { ...rest, cardId: c.cardId ?? matches[0].cardId, ambiguous: true };
+    }
+    if (matches.length === 1) {
+      return { ...c, cardId: c.cardId ?? matches[0].cardId, entityId: c.entityId ?? matches[0].id };
+    }
+    return c;
+  });
+  return { ...plan, cards };
 }
 
 export function validatePlanRules(plan: AdvicePlan, state: VisibleState | null, turn: number | null): Omit<RuleError, 'id' | 'gameId' | 'turn' | 'source'>[] {
   if (!state) return [];
   const out: Omit<RuleError, 'id' | 'gameId' | 'turn' | 'source'>[] = [];
   const hand = state.myHand ?? [];
-  const board = state.myBoard ?? [];
   const coins = hand.filter((c) => isCoinCardId(c.cardId) && c.cost <= 1).length;
   const budget = (Number(state.myMana) || 0) + coins;
   const manaKnown = Number(state.myManaMax) > 0 || Number(state.myMana) > 0;
   for (const card of plan.cards) {
+    if (card.ambiguous) continue;
     const inHand = hand.find((h) => (card.cardId && h.cardId === card.cardId) || (card.entityId !== undefined && h.id === card.entityId) || sameCardName(h.name || cardName(h.cardId), card.name));
     if (!inHand) continue;
     if (manaKnown && inHand.cost > budget && !isCoinCardId(inHand.cardId)) {
@@ -947,47 +1030,41 @@ export function validatePlanRules(plan: AdvicePlan, state: VisibleState | null, 
     const onOppBoard = (state.oppBoard ?? []).some((m) => sameCardName(m.name || cardName(m.cardId), plan.targetName));
     const onMyBoard = (state.myBoard ?? []).some((m) => sameCardName(m.name || cardName(m.cardId), plan.targetName));
     if (!onOppBoard && !onMyBoard) {
-      out.push({ kind: 'invalid_target', detail: `提到的目标「${plan.targetName}」不在当时可见场面里` });
+      out.push({ kind: 'invalid_target', detail: '提到的目标不在当时可见场面里' });
     }
   }
   return out;
 }
 
-function actionTimeOf(a: FactAction): { iso?: number; tod?: number } {
-  let iso: number | undefined;
-  if (a.observedAt) {
-    const t = Date.parse(a.observedAt);
-    if (Number.isFinite(t)) iso = t;
-  }
-  let tod: number | undefined;
-  if (a.logTime) {
-    const m = /^(\d{2}):(\d{2}):(\d{2})/.exec(a.logTime);
-    if (m) tod = (Number(m[1]) * 3600 + Number(m[2]) * 60 + Number(m[3])) * 1000;
-  }
-  return { iso, tod };
-}
-
-function sayTimeOf(ts: string | undefined): { iso?: number; tod?: number } {
-  if (!ts) return {};
-  const iso = Date.parse(ts);
-  let tod: number | undefined;
-  const m = /T(\d{2}):(\d{2}):(\d{2})/.exec(ts);
-  if (m) tod = (Number(m[1]) * 3600 + Number(m[2]) * 60 + Number(m[3])) * 1000;
-  return { ...(Number.isFinite(iso) ? { iso } : {}), ...(tod !== undefined ? { tod } : {}) };
-}
-
 type Order = 'before' | 'after' | 'unknown';
 
-function compareTimes(sayTs: string | undefined, action: FactAction): Order {
-  const s = sayTimeOf(sayTs);
-  const a = actionTimeOf(action);
-  if (s.iso !== undefined && a.iso !== undefined) {
-    return s.iso <= a.iso ? 'before' : 'after';
+function actionTimeValue(a: FactAction, gameDate?: string): number | null {
+  // 优先真实动作日志时间（有本局日期可组合时）；观测时刻只作离线/无日志时间兜底。
+  if (a.logTime && gameDate) {
+    const m = /^(\d{2}):(\d{2}):(\d{2})(?:\.(\d+))?/.exec(a.logTime);
+    const dm = /^(\d{4}-\d{2}-\d{2})/.exec(gameDate);
+    if (m && dm) {
+      const offRaw = /(Z|[+-]\d{2}:\d{2})$/.exec(gameDate)?.[1] ?? '';
+      const frac = (m[4] ?? '').slice(0, 3).padEnd(3, '0');
+      const t = Date.parse(`${dm[1]}T${m[1]}:${m[2]}:${m[3]}.${frac}${offRaw}`);
+      if (Number.isFinite(t)) return t;
+    }
   }
-  if (s.tod !== undefined && a.tod !== undefined) {
-    return s.tod <= a.tod ? 'before' : 'after';
+  if (a.observedAt) {
+    const t = Date.parse(a.observedAt);
+    if (Number.isFinite(t)) return t;
   }
-  return 'unknown';
+  return null;
+}
+
+function compareTimes(sayTs: string | undefined, action: FactAction, gameDate?: string): Order {
+  if (!sayTs) return 'unknown';
+  const s = Date.parse(sayTs);
+  if (!Number.isFinite(s)) return 'unknown';
+  const a = actionTimeValue(action, gameDate);
+  if (a === null) return 'unknown';
+  // 等号不算 before：同一时刻按晚到处理
+  return s < a ? 'before' : 'after';
 }
 
 export interface DeliveredEventLike {
@@ -999,6 +1076,9 @@ export interface DeliveredEventLike {
   delivered?: boolean;
   source?: string;
   meta?: Record<string, unknown>;
+  run?: string;
+  origin?: string;
+  contextDelivery?: string;
 }
 
 export interface SayEventLike {
@@ -1006,8 +1086,12 @@ export interface SayEventLike {
   ts?: string;
   type?: string;
   source?: string;
+  senderKey?: string;
   text: string;
   meta?: Record<string, unknown>;
+  run?: string;
+  origin?: string;
+  contextDelivery?: string;
 }
 
 export interface CorrelateInput {
@@ -1016,6 +1100,10 @@ export interface CorrelateInput {
   turnStates?: readonly { turn: number; state: VisibleState }[];
   deliveredEvents: readonly DeliveredEventLike[];
   says: readonly SayEventLike[];
+  /** 当前实例/本局事件所属 run 白名单；带 run 的播报必须命中，否则视为外实例丢弃。 */
+  runs?: readonly string[];
+  /** 本局日期/偏移（如 fact.startedAt），用于只有 logTime 时与播报绝对时刻对齐。 */
+  gameDate?: string;
 }
 
 export interface CorrelateOutput {
@@ -1023,14 +1111,30 @@ export interface CorrelateOutput {
   ruleErrors: RuleError[];
 }
 
+function isActivePlay(a: FactAction): boolean {
+  return a.who === 'me' && (a.kind === 'play' || a.kind === 'weapon')
+    && !a.autoCast && a.source !== 'auto_cast';
+}
+
 function actualActionsForTurn(actions: readonly FactAction[], turn: number | null): FactAction[] {
-  return actions.filter((a) => a.who === 'me'
-    && (a.kind === 'play' || a.kind === 'weapon' || a.kind === 'attack' || a.kind === 'hero-power')
-    && (turn === null || a.turn === turn));
+  return actions
+    .filter((a) => a.who === 'me'
+      && (a.kind === 'play' || a.kind === 'weapon' || a.kind === 'attack' || a.kind === 'hero-power')
+      && (turn === null || a.turn === turn))
+    .sort((a, b) => a.seq - b.seq);
+}
+
+function cardPlayMatches(card: AdvicePlan['cards'][number], a: FactAction): boolean {
+  if (card.entityId !== undefined) {
+    return a.entityId !== undefined && a.entityId === card.entityId;
+  }
+  if (card.cardId && a.cardId) return card.cardId === a.cardId && (sameCardName(a.cardName, card.name) || a.cardId === card.cardId);
+  return sameCardName(a.cardName, card.name);
 }
 
 export function comparePlanToActions(plan: AdvicePlan, actions: readonly FactAction[]): AdviceComparison {
-  const actual = actualActionsForTurn(actions, null).map((a) => ({
+  const myActions = actualActionsForTurn(actions, null);
+  const actual = myActions.map((a) => ({
     seq: a.seq,
     turn: a.turn,
     kind: a.kind,
@@ -1038,36 +1142,83 @@ export function comparePlanToActions(plan: AdvicePlan, actions: readonly FactAct
     ...(a.targetKind ? { targetKind: a.targetKind } : {}),
     ...(a.targetName ? { targetName: a.targetName } : {}),
   }));
-  const plays = actions.filter((a) => a.who === 'me' && (a.kind === 'play' || a.kind === 'weapon'));
-  const attacks = actions.filter((a) => a.who === 'me' && a.kind === 'attack');
+  if (!myActions.length) {
+    return { outcome: 'unknown', executed: [], unexecuted: [], actual };
+  }
+  if (plan.cards.some((c) => c.ambiguous)) {
+    return { outcome: 'unknown', executed: [], unexecuted: plan.cards.map((c) => ({ name: c.name })), actual };
+  }
+  const activePlays = myActions.filter(isActivePlay);
+  const attacks = myActions.filter((a) => a.kind === 'attack');
   const executed: { name: string; entityId?: number }[] = [];
   const unexecuted: { name: string }[] = [];
-  for (const card of plan.cards) {
-    const hit = plays.find((a) => {
-      if (card.entityId !== undefined && a.entityId !== undefined) return a.entityId === card.entityId;
-      if (card.cardId && a.cardId) return card.cardId === a.cardId && (!card.cardId || sameCardName(a.cardName, card.name) || (a.cardId === card.cardId));
-      return sameCardName(a.cardName, card.name);
-    });
-    if (hit) executed.push({ name: card.name, ...(hit.entityId !== undefined ? { entityId: hit.entityId } : {}) });
-    else unexecuted.push({ name: card.name });
+
+  // 保留（hold）：看被建议保留的牌有没有被玩家主动打出；自动施放不算主动打出
+  if (plan.kind === 'hold' || (plan.actions.includes('hold') && plan.cards.length > 0)) {
+    if (!plan.cards.length) {
+      return { outcome: 'unknown', executed, unexecuted, actual };
+    }
+    for (const card of plan.cards) {
+      const played = activePlays.some((a) => cardPlayMatches(card, a));
+      if (played) executed.push({ name: card.name, ...(card.entityId !== undefined ? { entityId: card.entityId } : {}) });
+      else unexecuted.push({ name: card.name });
+    }
+    return { outcome: executed.length ? 'different' : 'match', executed, unexecuted, actual };
   }
-  let outcome: AdviceComparison['outcome'];
+
   if (plan.cards.length) {
-    if (executed.length === plan.cards.length) outcome = 'match';
+    // 顺序：计划多张牌按顺序匹配实际主动出牌（忽略硬币/自动施放）；乱序不算 match
+    let cursor = 0;
+    for (const card of plan.cards) {
+      let hitIdx = -1;
+      for (let i = cursor; i < activePlays.length; i += 1) {
+        const a = activePlays[i];
+        if (isCoinCardId(a.cardId) && !isCoinCardId(card.cardId) && !sameCardName(a.cardName, card.name)) continue;
+        if (cardPlayMatches(card, a)) { hitIdx = i; break; }
+      }
+      if (hitIdx >= 0) {
+        const hit = activePlays[hitIdx];
+        executed.push({ name: card.name, ...(hit.entityId !== undefined ? { entityId: hit.entityId } : {}) });
+        cursor = hitIdx + 1;
+      } else {
+        unexecuted.push({ name: card.name });
+      }
+    }
+    // 目标核验：有明确指定随从目标时，实际攻击/出牌目标必须命中
+    let targetMismatch = false;
+    if (plan.targetEntityId !== undefined || plan.targetName) {
+      const hitTarget = myActions.some((a) =>
+        (a.kind === 'attack' || a.kind === 'play')
+        && ((plan.targetEntityId !== undefined && a.targetEntityId === plan.targetEntityId)
+          || (plan.targetCardId && a.targetCardId && a.targetCardId === plan.targetCardId)
+          || (plan.targetName && sameCardName(a.targetName, plan.targetName))));
+      if (!hitTarget) targetMismatch = true;
+    } else if (plan.actions.includes('face') && !plan.actions.includes('trade')) {
+      if (!attacks.some((a) => a.targetKind === 'hero')) targetMismatch = true;
+    }
+    let outcome: AdviceComparison['outcome'];
+    if (targetMismatch) outcome = 'different';
+    else if (executed.length === plan.cards.length) outcome = 'match';
     else if (executed.length > 0) outcome = 'partial';
     else outcome = 'different';
-  } else if (plan.actions.length) {
-    const firstAttack = attacks[0];
+    return { outcome, executed, unexecuted, actual };
+  }
+
+  if (plan.actions.length) {
     if (plan.actions.includes('face') || plan.actions.includes('trade')) {
-      if (!firstAttack) outcome = actual.length ? 'different' : 'unknown';
-      else {
-        const wantFace = plan.actions.includes('face') && !plan.actions.includes('trade');
-        const isFace = firstAttack.targetKind === 'hero';
-        outcome = wantFace ? (isFace ? 'match' : 'different') : (!isFace ? 'match' : 'different');
-      }
-    } else outcome = 'unknown';
-  } else outcome = 'unknown';
-  return { outcome, executed, unexecuted, actual };
+      if (!attacks.length) return { outcome: 'different', executed, unexecuted, actual };
+      const firstAttack = attacks[0];
+      const wantFace = plan.actions.includes('face') && !plan.actions.includes('trade');
+      const isFace = firstAttack.targetKind === 'hero';
+      const ok = wantFace ? isFace : (!isFace ? true : false);
+      return { outcome: ok ? 'match' : 'different', executed: [], unexecuted: [], actual };
+    }
+    if (plan.actions.includes('hold')) {
+      // 只说了保留/空过、没有具体牌名：不编确定结论
+      return { outcome: 'unknown', executed, unexecuted, actual };
+    }
+  }
+  return { outcome: 'unknown', executed, unexecuted, actual };
 }
 
 function eventTurnOf(ev: DeliveredEventLike): number | null {
@@ -1079,6 +1230,56 @@ function eventTurnOf(ev: DeliveredEventLike): number | null {
   return mm ? Number(mm[1]) : null;
 }
 
+function eventBeforeSay(ext: StoredSuggestion, say: SayEventLike): Order {
+  let cursorOrder: Order = 'unknown';
+  if (ext.cursor !== undefined && say.cursor !== undefined) {
+    cursorOrder = ext.cursor < say.cursor ? 'before' : 'after';
+  }
+  let timeOrder: Order = 'unknown';
+  if (ext.ts && say.ts) {
+    const a = Date.parse(ext.ts);
+    const b = Date.parse(say.ts);
+    if (Number.isFinite(a) && Number.isFinite(b)) timeOrder = a < b ? 'before' : 'after';
+  }
+  if (cursorOrder === 'after' || timeOrder === 'after') return 'after';
+  if (cursorOrder === 'before' && (timeOrder === 'before' || timeOrder === 'unknown')) return 'before';
+  if (timeOrder === 'before' && (cursorOrder === 'before' || cursorOrder === 'unknown')) return 'before';
+  return 'unknown';
+}
+
+function precedingExtForSay(exts: readonly StoredSuggestion[], say: SayEventLike): StoredSuggestion | null {
+  // 游标与时间顺序互相矛盾（任一维度早、另一维度不早）→ 歧义，不硬配任何候选
+  const contradicts = exts.some((e) => {
+    if (e.cursor === undefined || say.cursor === undefined || !e.ts || !say.ts) return false;
+    const et = Date.parse(e.ts);
+    const st = Date.parse(say.ts);
+    if (!Number.isFinite(et) || !Number.isFinite(st)) return false;
+    const cBefore = e.cursor < say.cursor;
+    const tBefore = et < st;
+    return cBefore !== tBefore;
+  });
+  if (contradicts) return null;
+  const before = exts.filter((e) =>
+    (e.eventType === 'hearthstone.turn' || e.eventType === 'hearthstone.mulligan')
+    && eventBeforeSay(e, say) === 'before');
+  if (!before.length) return null;
+  // cursor 与 ts 双条件取最近；若两个维度指向不同候选 → 顺序矛盾，不硬配
+  let latestCursor: StoredSuggestion | undefined;
+  for (const e of before) {
+    if (e.cursor === undefined) continue;
+    if (!latestCursor || e.cursor > (latestCursor.cursor ?? -1)) latestCursor = e;
+  }
+  let latestTs: StoredSuggestion | undefined;
+  let latestTsVal = -Infinity;
+  for (const e of before) {
+    if (!e.ts) continue;
+    const t = Date.parse(e.ts);
+    if (Number.isFinite(t) && t > latestTsVal) { latestTsVal = t; latestTs = e; }
+  }
+  if (latestCursor && latestTs && latestCursor.id !== latestTs.id) return null;
+  return latestCursor ?? latestTs ?? null;
+}
+
 /** 关联扩展送达建议 + 真实播报 say → 结构化建议与逐条对照；绝不保存原文。 */
 export function correlateSuggestions(input: CorrelateInput): CorrelateOutput {
   const { gameId, actions } = input;
@@ -1086,20 +1287,23 @@ export function correlateSuggestions(input: CorrelateInput): CorrelateOutput {
   const ruleErrors: RuleError[] = [];
 
   const gameTurns = new Set<number>();
-  for (const t of input.turnStates ?? []) gameTurns.add(t.turn);
-  for (const a of actions) if (a.turn > 0) gameTurns.add(a.turn);
+  for (const t of input.turnStates ?? []) if (t.turn >= 0) gameTurns.add(t.turn);
+  for (const a of actions) if (a.turn >= 0) gameTurns.add(a.turn);
   const exts: StoredSuggestion[] = [];
   const delivered = [...(input.deliveredEvents ?? [])]
-    .filter((e) => e && e.type && e.type.startsWith('hearthstone.') && e.delivered !== false)
+    .filter((e) => e && e.type && e.type.startsWith('hearthstone.') && e.delivered !== false
+      && (e.source === undefined || e.source === 'hearthstone'))
     .filter((e) => {
       const t = eventTurnOf(e);
-      return t === null || gameTurns.size === 0 || gameTurns.has(t);
+      if (t === null) return true;
+      if (t === 0) return e.type === 'hearthstone.mulligan'; // 换牌回合 0 必须保留
+      return gameTurns.size === 0 || gameTurns.has(t);
     })
     .sort((a, b) => (a.cursor ?? 0) - (b.cursor ?? 0) || String(a.ts ?? '').localeCompare(String(b.ts ?? '')));
 
   for (const ev of delivered) {
     const turn = eventTurnOf(ev);
-    const state = turn !== null ? stateAtTurn(actions, input.turnStates, turn) : null;
+    const state = turn !== null && turn > 0 ? stateAtTurn(actions, input.turnStates, turn) : null;
     let plan = parseAdviceTextPlan(ev.text);
     if (state) plan = enrichPlan(plan, state);
     const rules = validatePlanRules(plan, state, turn);
@@ -1130,15 +1334,13 @@ export function correlateSuggestions(input: CorrelateInput): CorrelateOutput {
     suggestions.push(ext);
   }
 
-  // 先收集可识别播报，按「前面最近一条已投递扩展建议」分组判断歧义
+  const runs = new Set(input.runs ?? []);
   const says = [...(input.says ?? [])]
+    .filter((s) => isTrustedSpokenSay(s))
     .filter((s) => {
-      if (!s?.text) return false;
-      const kind = s.meta && typeof s.meta.kind === 'string' ? s.meta.kind : undefined;
-      if (s.type && s.type !== 'desktop-pet.self' && s.source !== 'desktop-pet') return false;
-      if (kind && kind !== 'say') return false;
-      if (!s.type && !s.source) return false;
-      return true;
+      if (s.run === undefined) return true;
+      // 已知/可确定当前 run 时丢弃其它实例；带 run 却匹配不到当前 run 同样丢弃
+      return runs.size > 0 && runs.has(s.run);
     })
     .sort((a, b) => (a.cursor ?? 0) - (b.cursor ?? 0) || String(a.ts ?? '').localeCompare(String(b.ts ?? '')));
 
@@ -1151,18 +1353,13 @@ export function correlateSuggestions(input: CorrelateInput): CorrelateOutput {
   }
   const rawSays: RawSay[] = [];
   for (const say of says) {
-    let ext: StoredSuggestion | null = null;
-    for (const e of exts) {
-      if (e.eventType !== 'hearthstone.turn' && e.eventType !== 'hearthstone.mulligan') continue;
-      if (say.cursor !== undefined && e.cursor !== undefined) {
-        if (e.cursor <= say.cursor) ext = e;
-      } else if (say.ts && e.ts && e.ts <= say.ts) {
-        ext = e;
-      }
-    }
-    let turn = ext?.turn ?? null;
-    const state = turn !== null ? stateAtTurn(actions, input.turnStates, turn) : null;
-    const plan = parseSpokenPlan(say.text, state?.myHand ?? []);
+    const ext = precedingExtForSay(exts, say);
+    const turn = ext?.turn ?? null;
+    const state = turn !== null && turn > 0 ? stateAtTurn(actions, input.turnStates, turn) : null;
+    const plan = parseSpokenPlan(say.text, state?.myHand ?? [], {
+      oppBoard: state?.oppBoard ?? [],
+      myBoard: state?.myBoard ?? [],
+    });
     if (!plan.cards.length && !plan.actions.length) continue;
     const enriched = state ? enrichPlan(plan, state) : plan;
     rawSays.push({ say, ext, turn, state, plan: enriched });
@@ -1185,12 +1382,12 @@ export function correlateSuggestions(input: CorrelateInput): CorrelateOutput {
     else {
       const group = byExt.get(ext.id) ?? [];
       if (group.length > 1) association = 'unknown';
+      else if (turn === 0) association = 'unknown';
       else {
-        // 比较播报时刻与当回合第一条我方动作
-        const firstAction = [...myActions].sort((a, b) => a.seq - b.seq)[0];
+        const firstAction = myActions[0];
         if (!firstAction) association = 'unknown';
         else {
-          const cmp = compareTimes(say.ts, firstAction);
+          const cmp = compareTimes(say.ts, firstAction, input.gameDate);
           if (cmp === 'before') association = 'spoken_before_action';
           else if (cmp === 'after') association = 'late';
           else association = 'unknown';
@@ -1223,21 +1420,24 @@ export function correlateSuggestions(input: CorrelateInput): CorrelateOutput {
       ...(ext ? { associatedExtId: ext.id } : {}),
       association,
     };
-    if (association === 'spoken_before_action' && turn !== null) {
+    if (association === 'spoken_before_action' && turn !== null && turn > 0 && myActions.length) {
       suggestion.comparison = comparePlanToActions(plan, myActions);
     }
-    // 晚到/多候选/无法判断的播报不生成对照，也不改用播报 plan 去算扩展建议的对照。
     suggestions.push(suggestion);
   }
 
-  // 扩展建议在无播报情况下的对照（同一回合按时序）
+  // 扩展建议在无播报时的对照：必须投递事件早于该回合首个我方动作；晚到/无法判断不算对照
   for (const ext of exts) {
-    if (ext.comparison || ext.turn === null) continue;
-    const turnActions = actions.filter((a) => a.who === 'me' && a.turn === ext.turn);
+    if (ext.comparison || ext.turn === null || ext.turn <= 0) continue;
     if (!ext.plan.cards.length && !ext.plan.actions.length) continue;
-    // 若该回合已有播报建议，则不在扩展建议上另算对照，避免误导为已播报
-    const hasSpoken = rawSays.some((r) => r.ext?.id === ext.id && r.turn === ext.turn);
+    const turnActions = actions.filter((a) => a.who === 'me' && a.turn === ext.turn);
+    const myTurnActions = actualActionsForTurn(actions, ext.turn);
+    if (!myTurnActions.length) continue;
+    const hasSpoken = rawSays.some((r) => r.ext?.id === ext.id || r.turn === ext.turn || r.ext === null);
     if (hasSpoken) continue;
+    const firstAction = myTurnActions[0];
+    const cmp = compareTimes(ext.ts, firstAction, input.gameDate);
+    if (cmp !== 'before') continue;
     ext.comparison = comparePlanToActions(ext.plan, turnActions);
   }
 
@@ -1317,6 +1517,7 @@ function endedByLabel(e: EndedByValue): string {
 }
 
 export function formatLearningStatus(data: LearningData, settings: LearningSettings, degraded = false): string {
+  if (!settings.enabled) return '对局学习：已暂停（不采集、不引用；已有记录保留但不参与建议、复盘或面板统计；恢复后只学新开局）。';
   const v = buildStatusView(data, settings, degraded);
   const lines: string[] = [];
   lines.push(`对局学习：${v.enabled ? '已启用' : '已暂停（不采集、不引用；已有记录保留但不参与建议）'}`);
@@ -1340,6 +1541,7 @@ export function formatLearningStatus(data: LearningData, settings: LearningSetti
 }
 
 export function formatLearningEvidence(data: LearningData, settings: LearningSettings, currentScope: ScopeContext): string {
+  if (!settings.enabled) return '对局学习已暂停：不展示旧依据、旧偏好或旧策略结论。';
   const agg = aggregateLearning(data, settings);
   const curKey = scopeKeyOf(currentScope);
   const lines: string[] = [];
@@ -1395,6 +1597,7 @@ export interface ReviewView {
 
 /** 生成复盘：一个关键分歧 + 一条下次可试；只用先后事实，不断言采纳/因果。 */
 export function buildReview(data: LearningData, settings: LearningSettings, scope: ScopeContext, gameId?: string): ReviewView {
+  if (!settings.enabled) return { gameId: null, result: 'unknown', endedBy: 'unknown', turns: 0, hasReading: false, divergence: null, nextTry: '对局学习已暂停，不复盘旧记录。' };
   const facts = data.facts ?? [];
   const target = gameId ? facts.find((f) => f.gameId === gameId) : facts[facts.length - 1];
   if (!target) {
@@ -1474,8 +1677,10 @@ export function formatReview(v: ReviewView): string {
 
 /* ---------- 本地存储（独立目录、原子写、坏档降级） ---------- */
 
+let tmpWriteSeq = 0;
 function writeAtomic(path: string, text: string): void {
-  const tmp = `${path}.tmp-${process.pid}`;
+  tmpWriteSeq += 1;
+  const tmp = `${path}.tmp-${process.pid}-${Date.now()}-${tmpWriteSeq}-${Math.random().toString(36).slice(2, 8)}`;
   let fd: number | null = null;
   try {
     fd = openSync(tmp, 'w');
@@ -1503,6 +1708,99 @@ export interface LearningStoreOptions {
 
 export type RecordGameOutcome = 'recorded' | 'duplicate' | 'cleared' | 'invalid';
 
+function isObj(v: unknown): v is Record<string, unknown> {
+  return Boolean(v) && typeof v === 'object' && !Array.isArray(v);
+}
+
+function isStringArray(v: unknown): v is string[] {
+  return Array.isArray(v) && v.every((x) => typeof x === 'string');
+}
+
+/** 深度校验磁盘档：任何嵌套 null/坏对象/非数组都判坏档（降级为空并从下一局重建），不抛到调用方。 */
+export function validateLearningData(raw: unknown): LearningData {
+  if (!isObj(raw)) throw new Error('根结构不是对象');
+  const rawFacts = raw.facts;
+  const rawResults = raw.results;
+  if (!Array.isArray(rawFacts)) throw new Error('facts 不是数组');
+  if (!Array.isArray(rawResults)) throw new Error('results 不是数组');
+  for (const f of rawFacts) {
+    if (!isObj(f) || typeof f.gameId !== 'string' || !f.gameId) throw new Error('facts 元素缺 gameId');
+    if (!Array.isArray(f.actions) || !f.actions.every((x) => isObj(x) && typeof x.seq === 'number' && typeof x.turn === 'number' && typeof x.kind === 'string')) {
+      throw new Error('facts.actions 结构无效');
+    }
+    if (f.turnStates !== undefined && (!Array.isArray(f.turnStates) || !f.turnStates.every((x) => isObj(x) && typeof x.turn === 'number' && isObj(x.state)))) {
+      throw new Error('facts.turnStates 结构无效');
+    }
+    if (f.turnStates !== undefined) {
+      for (const ts of f.turnStates as unknown[]) {
+        const st = (ts as { state?: unknown }).state;
+        if (!isObj(st) || (st.myHand !== undefined && !Array.isArray(st.myHand)) || (st.oppBoard !== undefined && !Array.isArray(st.oppBoard))) {
+          throw new Error('facts.turnStates.state 结构无效');
+        }
+      }
+    }
+    if (f.opening !== undefined && f.opening !== null) {
+      if (!isObj(f.opening) || !Array.isArray(f.opening.cards)) throw new Error('facts.opening 结构无效');
+      for (const c of f.opening.cards as unknown[]) {
+        if (!isObj(c) || typeof c.cardId !== 'string' || (c.kept !== null && typeof c.kept !== 'boolean')) throw new Error('facts.opening.cards 结构无效');
+      }
+    }
+    if (typeof f.eligible !== 'boolean') throw new Error('facts.eligible 结构无效');
+  }
+  for (const r of rawResults) {
+    if (!isObj(r) || typeof r.gameId !== 'string' || typeof r.result !== 'string' || typeof r.endedBy !== 'string') {
+      throw new Error('results 元素结构无效');
+    }
+  }
+  const rawSuggestions = raw.suggestions ?? [];
+  if (!Array.isArray(rawSuggestions)) throw new Error('suggestions 不是数组');
+  for (const x of rawSuggestions) {
+    if (!isObj(x) || typeof x.id !== 'string' || typeof x.gameId !== 'string' || !isObj(x.plan)
+      || !Array.isArray(x.plan.cards) || !Array.isArray(x.plan.actions) || typeof x.association !== 'string') {
+      throw new Error('suggestions 元素结构无效');
+    }
+    for (const c of x.plan.cards as unknown[]) {
+      if (!isObj(c) || typeof c.name !== 'string') throw new Error('suggestions.plan.cards 结构无效');
+    }
+    if (!(x.plan.actions as unknown[]).every((a) => typeof a === 'string')) throw new Error('suggestions.plan.actions 结构无效');
+    if (x.comparison !== undefined) {
+      if (!isObj(x.comparison) || typeof x.comparison.outcome !== 'string' || !Array.isArray(x.comparison.actual)
+        || !(x.comparison.actual as unknown[]).every((a) => isObj(a))) {
+        throw new Error('suggestions.comparison 结构无效');
+      }
+    }
+  }
+  const rawErrors = raw.ruleErrors ?? [];
+  if (!Array.isArray(rawErrors)) throw new Error('ruleErrors 不是数组');
+  for (const x of rawErrors) {
+    if (!isObj(x) || typeof x.id !== 'string' || typeof x.gameId !== 'string' || typeof x.kind !== 'string' || typeof x.detail !== 'string') {
+      throw new Error('ruleErrors 元素结构无效');
+    }
+  }
+  for (const key of ['clearedIds', 'retiredIds', 'excluded'] as const) {
+    if (raw[key] !== undefined && !isStringArray(raw[key])) throw new Error(`${key} 不是字符串数组`);
+  }
+  if (raw.derived !== undefined) {
+    if (!isObj(raw.derived) || !Array.isArray(raw.derived.preferences) || !Array.isArray(raw.derived.strategies)
+      || !(raw.derived.preferences as unknown[]).every((x) => isObj(x)) || !(raw.derived.strategies as unknown[]).every((x) => isObj(x))) {
+      throw new Error('derived 结构无效');
+    }
+  }
+  return {
+    schemaVersion: typeof raw.schemaVersion === 'number' ? raw.schemaVersion : LEARNING_SCHEMA_VERSION,
+    clearedAt: typeof raw.clearedAt === 'string' ? raw.clearedAt : null,
+    clearedIds: (raw.clearedIds as string[] | undefined) ?? [],
+    retiredIds: (raw.retiredIds as string[] | undefined) ?? [],
+    excluded: (raw.excluded as string[] | undefined) ?? [],
+    facts: rawFacts as StoredFact[],
+    results: rawResults as StoredResult[],
+    suggestions: rawSuggestions as StoredSuggestion[],
+    ruleErrors: rawErrors as RuleError[],
+    ...(raw.derived ? { derived: raw.derived as DerivedState } : {}),
+    ...(typeof raw.updatedAt === 'string' ? { updatedAt: raw.updatedAt } : {}),
+  };
+}
+
 export class LearningStore {
   readonly dir: string;
   readonly filePath: string;
@@ -1521,48 +1819,28 @@ export class LearningStore {
     this.now = opts.now ?? (() => new Date().toISOString());
   }
 
-  private ensureLoaded(): void {
-    if (this.loaded) return;
-    this.loaded = true;
+  /** 每次操作前从磁盘重载（多实例合并写前读最新），坏档统一降级为空并告警一次。 */
+  private loadLatest(): void {
     try {
-      if (!existsSync(this.filePath)) { this.data = emptyLearningData(); return; }
-      const raw = JSON.parse(readFileSync(this.filePath, 'utf8')) as Partial<LearningData>;
-      if (!raw || typeof raw !== 'object' || !Array.isArray(raw.facts) || !Array.isArray(raw.results)) {
-        throw new Error('结构不完整');
+      if (!existsSync(this.filePath)) {
+        if (!this.loaded) this.data = emptyLearningData();
+        this.loaded = true;
+        this.degraded = false;
+        return;
       }
-      this.data = {
-        schemaVersion: typeof raw.schemaVersion === 'number' ? raw.schemaVersion : LEARNING_SCHEMA_VERSION,
-        clearedAt: typeof raw.clearedAt === 'string' ? raw.clearedAt : null,
-        clearedIds: Array.isArray(raw.clearedIds) ? raw.clearedIds.filter((x): x is string => typeof x === 'string') : [],
-        facts: raw.facts as StoredFact[],
-        results: Array.isArray(raw.results) ? raw.results as StoredResult[] : [],
-        suggestions: Array.isArray(raw.suggestions) ? raw.suggestions as StoredSuggestion[] : [],
-        ruleErrors: Array.isArray(raw.ruleErrors) ? raw.ruleErrors as RuleError[] : [],
-        ...(raw.derived ? { derived: raw.derived as DerivedState } : {}),
-        ...(typeof raw.updatedAt === 'string' ? { updatedAt: raw.updatedAt } : {}),
-        excluded: Array.isArray(raw.excluded) ? raw.excluded.filter((x): x is string => typeof x === 'string') : [],
-      };
+      const raw = JSON.parse(readFileSync(this.filePath, 'utf8')) as unknown;
+      this.data = validateLearningData(raw);
+      this.loaded = true;
+      this.degraded = false;
     } catch (error) {
-      this.degraded = true;
+      if (!this.degraded) this.log?.warn(`学习记录读取失败，已降级为空数据（不影响普通陪打）：${(error as Error).message}`);
       this.data = emptyLearningData();
-      this.log?.warn(`学习记录读取失败，已降级为空数据（不影响普通陪打）：${(error as Error).message}`);
+      this.loaded = true;
+      this.degraded = true;
     }
   }
 
-  get isDegraded(): boolean {
-    this.ensureLoaded();
-    return this.degraded;
-  }
-
-  private excludedIds(): string[] {
-    return (this.data.excluded ?? []).slice();
-  }
-
-  private setExcludedIds(ids: string[]): void {
-    this.data.excluded = [...new Set(ids)];
-  }
-
-  private recomputeAndSave(): boolean {
+  private persistOrThrow(): void {
     const settings = this.getSettings();
     const agg = aggregateLearning(this.data, settings);
     this.data.derived = {
@@ -1577,147 +1855,198 @@ export class LearningStore {
       mkdirSync(this.dir, { recursive: true });
       writeAtomic(this.filePath, JSON.stringify(this.data, null, 2));
       this.degraded = false;
-      return true;
     } catch (error) {
-      this.log?.warn(`学习记录写盘失败，已忽略本次落盘（内存记录继续，陪打不受影响）：${(error as Error).message}`);
-      return false;
+      this.log?.warn(`学习记录写盘失败：${(error as Error).message}`);
+      throw new Error(`学习记录写盘失败：${(error as Error).message}`);
     }
   }
 
+  /** 读-改-写单事务：先读最新盘上数据；写失败回滚内存并抛出，不谎报成功。 */
+  private mutate<T>(fn: (data: LearningData) => T, save = true): T {
+    this.loadLatest();
+    const backup = JSON.stringify(this.data);
+    try {
+      const result = fn(this.data);
+      if (save) this.persistOrThrow();
+      return result;
+    } catch (error) {
+      this.data = JSON.parse(backup) as LearningData;
+      throw error;
+    }
+  }
+
+  get isDegraded(): boolean {
+    this.loadLatest();
+    return this.degraded;
+  }
+
   snapshotData(): LearningData {
-    this.ensureLoaded();
+    this.loadLatest();
     return JSON.parse(JSON.stringify(this.data)) as LearningData;
   }
 
   recordGame(fact: StoredFact, result: StoredResult): RecordGameOutcome {
-    this.ensureLoaded();
     if (!fact || typeof fact.gameId !== 'string' || !fact.gameId) return 'invalid';
+    // 只读预检：重复/清空屏障/已淘汰旧局直接返回，不产生任何写盘（旧补报不刷新学习快照）
+    this.loadLatest();
     if (this.data.clearedIds.includes(fact.gameId)) return 'cleared';
+    if (this.data.retiredIds.includes(fact.gameId)) return 'duplicate';
     if (this.data.facts.some((f) => f.gameId === fact.gameId)) return 'duplicate';
-    const settings = this.getSettings();
-    this.data.facts.push({ ...fact, schemaVersion: LEARNING_SCHEMA_VERSION, recordedAt: this.now() });
-    this.data.results = this.data.results.filter((r) => r.gameId !== fact.gameId);
-    this.data.results.push({ ...result, gameId: fact.gameId, turns: result.turns ?? fact.turns });
-    // 超过滚动上限：淘汰最旧事实及关联记录，再重算统计
-    const keep = Math.max(1, settings.keepGames);
-    if (this.data.facts.length > keep) {
-      const removed = this.data.facts.slice(0, this.data.facts.length - keep);
-      const removedIds = new Set(removed.map((f) => f.gameId));
-      this.data.facts = this.data.facts.slice(-keep);
-      this.data.results = this.data.results.filter((r) => !removedIds.has(r.gameId));
-      this.data.suggestions = this.data.suggestions.filter((s) => !removedIds.has(s.gameId));
-      this.data.ruleErrors = this.data.ruleErrors.filter((r) => !removedIds.has(r.gameId));
-    }
-    this.recomputeAndSave();
-    return 'recorded';
+    return this.mutate((data) => {
+      if (data.clearedIds.includes(fact.gameId)) return 'cleared';
+      if (data.retiredIds.includes(fact.gameId)) return 'duplicate';
+      if (data.facts.some((f) => f.gameId === fact.gameId)) return 'duplicate';
+      data.facts.push({ ...fact, schemaVersion: LEARNING_SCHEMA_VERSION, recordedAt: this.now() });
+      data.results = data.results.filter((r) => r.gameId !== fact.gameId);
+      data.results.push({ ...result, gameId: fact.gameId, turns: result.turns ?? fact.turns });
+      const keep = Math.max(1, this.getSettings().keepGames);
+      if (data.facts.length > keep) {
+        const removed = data.facts.slice(0, data.facts.length - keep);
+        const removedIds = new Set(removed.map((f) => f.gameId));
+        data.facts = data.facts.slice(-keep);
+        data.results = data.results.filter((r) => !removedIds.has(r.gameId));
+        data.suggestions = data.suggestions.filter((s) => !removedIds.has(s.gameId));
+        data.ruleErrors = data.ruleErrors.filter((r) => !removedIds.has(r.gameId));
+        // 持久墓碑：淘汰旧局补报/回放不得重新入库或挤掉新局
+        const retired = new Set([...data.retiredIds, ...removedIds]);
+        data.retiredIds = [...retired].slice(-5000);
+      }
+      return 'recorded';
+    });
   }
 
   recordSuggestions(gameId: string, suggestions: StoredSuggestion[], ruleErrors: RuleError[] = []): void {
-    this.ensureLoaded();
-    if (!this.data.facts.some((f) => f.gameId === gameId)) return;
-    const seen = new Set(this.data.suggestions.map((s) => s.id));
-    let changed = false;
-    for (const s of suggestions) {
-      if (!s || seen.has(s.id)) continue;
-      seen.add(s.id);
-      this.data.suggestions.push({ ...s, gameId });
-      changed = true;
-    }
-    const seenErr = new Set(this.data.ruleErrors.map((r) => r.id));
-    for (const r of ruleErrors) {
-      if (!r || seenErr.has(r.id)) continue;
-      seenErr.add(r.id);
-      this.data.ruleErrors.push({ ...r, gameId });
-      changed = true;
-    }
-    if (changed) this.recomputeAndSave();
+    this.mutate((data) => {
+      if (!data.facts.some((f) => f.gameId === gameId)) return;
+      const seen = new Set(data.suggestions.map((s) => s.id));
+      for (const s of suggestions) {
+        if (!s || seen.has(s.id)) continue;
+        seen.add(s.id);
+        data.suggestions.push({ ...s, gameId });
+      }
+      const seenErr = new Set(data.ruleErrors.map((r) => r.id));
+      for (const r of ruleErrors) {
+        if (!r || seenErr.has(r.id)) continue;
+        seenErr.add(r.id);
+        data.ruleErrors.push({ ...r, gameId });
+      }
+    });
   }
 
   exclude(gameId: string): boolean {
-    this.ensureLoaded();
-    if (!this.data.facts.some((f) => f.gameId === gameId)) return false;
-    const ids = new Set(this.excludedIds());
-    ids.add(gameId);
-    this.setExcludedIds([...ids]);
-    this.recomputeAndSave();
-    return true;
+    return this.mutate((data) => {
+      if (!data.facts.some((f) => f.gameId === gameId)) return false;
+      data.excluded = [...new Set([...data.excluded, gameId])];
+      return true;
+    });
   }
 
   include(gameId: string): boolean {
-    this.ensureLoaded();
-    const ids = new Set(this.excludedIds());
-    if (!ids.has(gameId)) return false;
-    ids.delete(gameId);
-    this.setExcludedIds([...ids]);
-    this.recomputeAndSave();
-    return true;
+    return this.mutate((data) => {
+      if (!data.excluded.includes(gameId)) return false;
+      data.excluded = data.excluded.filter((x) => x !== gameId);
+      return true;
+    });
   }
 
   rebuild(): DerivedState {
-    this.ensureLoaded();
-    this.recomputeAndSave();
-    return this.data.derived!;
+    return this.mutate((data) => {
+      const agg = aggregateLearning(data, this.getSettings());
+      data.derived = {
+        preferences: agg.preferences,
+        strategies: agg.strategies,
+        eligibleGames: agg.eligibleGames,
+        generatedAt: this.now(),
+      };
+      return data.derived;
+    });
   }
 
-  clear(): void {
-    this.ensureLoaded();
-    const ts = this.now();
-    const tomb = new Set<string>([...(this.data.clearedIds ?? []), ...this.data.facts.map((f) => f.gameId), ...this.data.results.map((r) => r.gameId)]);
-    this.data = {
-      ...emptyLearningData(),
-      clearedAt: ts,
-      clearedIds: [...tomb].slice(-500),
-    };
-    this.recomputeAndSave();
-    this.log?.info?.(`已清空对局学习记录（${ts}），保留清空屏障防止旧补报复活。`);
+  /** 清空；写盘失败返回 false 且回滚（不报成功、不丢旧数据）。extraIds 可带当前进行中对局 id 作屏障。 */
+  clear(extraIds: readonly string[] = []): boolean {
+    try {
+      return this.mutate((data) => {
+        const ts = this.now();
+        const tomb = new Set<string>([
+          ...data.clearedIds,
+          ...data.facts.map((f) => f.gameId),
+          ...data.results.map((r) => r.gameId),
+          ...extraIds.filter(Boolean),
+        ]);
+        const retired = data.retiredIds.slice(-5000);
+        this.data = {
+          ...emptyLearningData(),
+          clearedAt: ts,
+          clearedIds: [...tomb].slice(-5000),
+          retiredIds: retired,
+        };
+        return true;
+      });
+    } catch {
+      return false;
+    }
   }
 
   status(): LearningStatusView {
-    this.ensureLoaded();
-    return buildStatusView(this.data, this.getSettings(), this.degraded);
+    this.loadLatest();
+    const settings = this.getSettings();
+    const view = buildStatusView(this.data, settings, this.degraded);
+    if (!settings.enabled) {
+      // 暂停不引用旧统计/旧复盘：展示层一律置零
+      return { ...view, eligibleGames: 0, preferenceCount: 0, strategyCount: 0, suggestionCount: 0, ruleErrorCount: 0, recent: [] };
+    }
+    return view;
   }
 
   formatStatus(): string {
-    this.ensureLoaded();
-    return formatLearningStatus(this.data, this.getSettings(), this.degraded);
+    this.loadLatest();
+    const settings = this.getSettings();
+    if (!settings.enabled) return '对局学习：已暂停（不采集、不引用；已有记录保留但不参与建议、复盘或面板统计；恢复后只学新开局）。';
+    return formatLearningStatus(this.data, settings, this.degraded);
   }
 
   formatEvidence(scope: ScopeContext): string {
-    this.ensureLoaded();
-    return formatLearningEvidence(this.data, this.getSettings(), scope);
+    this.loadLatest();
+    const settings = this.getSettings();
+    if (!settings.enabled) return '对局学习已暂停：不展示旧依据、旧偏好或旧策略结论。';
+    return formatLearningEvidence(this.data, settings, scope);
   }
 
   adviceContext(scope: ScopeContext, input: LearningAdviceInput): LearningAdviceContext {
-    this.ensureLoaded();
+    this.loadLatest();
     return buildLearningAdviceContext(this.data, this.getSettings(), scope, input);
   }
 
   review(scope: ScopeContext, gameId?: string): ReviewView {
-    this.ensureLoaded();
+    this.loadLatest();
+    if (!this.getSettings().enabled) {
+      return { gameId: null, result: 'unknown', endedBy: 'unknown', turns: 0, hasReading: false, divergence: null, nextTry: '对局学习已暂停，不复盘旧记录。' };
+    }
     return buildReview(this.data, this.getSettings(), scope, gameId);
   }
 
   formatReview(scope: ScopeContext, gameId?: string): string {
-    this.ensureLoaded();
-    return formatReview(this.review(scope, gameId));
+    this.loadLatest();
+    if (!this.getSettings().enabled) return '对局学习已暂停：不复盘旧记录，也不引用旧偏好或策略。';
+    return formatReview(buildReview(this.data, this.getSettings(), scope, gameId));
   }
 
   aggregate(): AggregateResult {
-    this.ensureLoaded();
+    this.loadLatest();
     return aggregateLearning(this.data, this.getSettings());
   }
 
   storageStat(zh: boolean): string {
-    this.ensureLoaded();
+    this.loadLatest();
     const enabled = this.getSettings().enabled;
+    if (!enabled) return zh ? '已暂停（记录保留但不引用）' : 'Paused (records kept, not used)';
     const facts = this.data.facts.length;
     const prefs = this.data.derived?.preferences?.filter((p) => p.qualified).length ?? 0;
     const strats = this.data.derived?.strategies?.filter((s) => s.displayable).length ?? 0;
-    if (zh) return `${facts} 局事实 · ${prefs} 条偏好 · ${enabled ? '开' : '暂停'}`;
-    return `${facts} match facts · ${prefs} preferences · ${enabled ? 'on' : 'paused'}`;
+    if (zh) return `${facts} 局事实 · ${prefs} 条偏好 · 开`;
+    return `${facts} match facts · ${prefs} preferences · on`;
   }
 
-  /** 推出给事实构建器：把 parser ActionRecord 转成轻量事实动作（不含全文/玩家名）。 */
   static toFactActions(actions: readonly ActionRecord[]): FactAction[] {
     return actions.map((a) => ({
       seq: a.seq,

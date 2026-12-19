@@ -1533,6 +1533,8 @@ export interface Advice {
   singleRemovals: SingleRemoval[];
   /** 按固定规则排出的候选,不是结论。 */
   candidates: string[];
+  /** 按你的惯用优先方案（完整建议工具与简报保持一致；无达标/暂停时不存在）。 */
+  learningLead?: string;
   /** 学习依据（最多 2 条短证据；无样本时为空/不出现）。 */
   learningNotes?: string[];
 }
@@ -1657,7 +1659,7 @@ export function advise(snapshot: GameSnapshot, opts: AdviceOptions = {}): Advice
   }
 
   // 5. 这回合打得出的牌与词条状态
-  const playable = hand.filter((c) => c.playable);
+  const playable = learningOrderPlayable(hand.filter((c) => c.playable), opts);
   const me = makeBattlecryCtx(snapshot, deckHasDup);
   const bcOnly = lethal.battlecries.filter((b) => b.tag !== '连击');
   const comboHits = lethal.battlecries.filter((b) => b.tag === '连击');
@@ -1737,9 +1739,17 @@ export function advise(snapshot: GameSnapshot, opts: AdviceOptions = {}): Advice
   }
   if (opts.matchupHint) candidates.push(opts.matchupHint);
 
-  const learningNotes = learningEvidenceNotes(snapshot, opts.learning);
+  const lethalNow = lethal.total > 0 && lethal.total >= target;
+  const dangerNow = Boolean(threat.lethalNextTurn || threat.closeCall);
+  const learningApplied = applyAdviceLearning(opts, snapshot, hand, trades, candidates, lethalNow, dangerNow, threat.enemyAttack);
+  let learningNotes = learningEvidenceNotes(snapshot, opts.learning);
+  if (learningApplied.conflict) {
+    const rest = learningNotes.filter((n) => !learningApplied.conflict!.includes(n));
+    learningNotes = [learningApplied.conflict, ...rest].slice(0, 2);
+  }
   return {
     lethal, hand, trades, combined, threat, aoe, singleRemovals: removals, candidates,
+    ...(learningApplied.lead ? { learningLead: learningApplied.lead } : {}),
     ...(learningNotes.length ? { learningNotes } : {}),
   };
 }
@@ -1807,6 +1817,11 @@ export function renderAdvice(a: Advice, s: GameSnapshot): string {
 
   lines.push('', '【斩杀线】');
   lines.push('  ' + lethalSummary(a.lethal, s));
+
+  if (a.learningLead) {
+    lines.push('', '【按你的习惯优先】');
+    lines.push(`  ${a.learningLead}`);
+  }
 
   if (a.trades.length) {
     // 一个随从一回合只能打一次,所以这里按「我的随从」去重,只列它最好的那个目标
@@ -2474,6 +2489,82 @@ function learningResourcePreference(opts: AdviceOptions): { choice: 'commit' | '
 function handResourceTypes(c: HandCardView): string[] {
   return resourceTypesOf({ cardId: c.cardId, name: c.name ?? undefined, note: c.note ?? undefined });
 }
+
+function learningOrderPlayable(playable: readonly HandCardView[], opts: AdviceOptions): HandCardView[] {
+  const pref = learningResourcePreference(opts);
+  if (!pref) return [...playable];
+  const bias = (c: HandCardView): number => {
+    const types = handResourceTypes(c);
+    if (!types.length) return 0;
+    if (pref.choice === 'commit') return pref.type && types.includes(pref.type) ? -2 : -1;
+    return 1;
+  };
+  return [...playable].sort((a, b) => bias(a) - bias(b));
+}
+
+function applyAdviceLearning(
+  opts: AdviceOptions,
+  snapshot: GameSnapshot,
+  hand: readonly HandCardView[],
+  trades: readonly TradeOption[],
+  candidates: string[],
+  lethalNow: boolean,
+  dangerNow: boolean,
+  threatEnemyAttack: number,
+): { lead?: string; conflict?: string } {
+  const ctx = opts.learning;
+  if (!ctx?.enabled || !(ctx.notes?.length || ctx.scenarios?.length)) return {};
+  const trade = findLearningScenario(ctx, 'trade_face');
+  const resource = findLearningScenario(ctx, 'resource');
+  if (lethalNow || dangerNow) {
+    const sc = trade ?? resource;
+    if (!sc?.qualified) return {};
+    const line = learningPrefLine(sc.category as 'trade_face' | 'resource', sc.qualified);
+    const conflict = `偏好参考：${line}；但这回合${lethalNow ? '能斩杀，先斩杀，偏好不覆盖斩杀。' : '有生存危险，先按上面的安全处理，偏好不覆盖生存。'}`;
+    return { conflict };
+  }
+  const leads: string[] = [];
+  const swings = swingsOf(snapshot.me);
+  const faceAtk = swings.reduce((n, x) => n + x, 0);
+  const oppHasTaunt = snapshot.opponent.minions.some((m) => m.taunt);
+  const faceLegal = faceAtk > 0 && !oppHasTaunt;
+  if (trade?.qualified) {
+    const q = trade.qualified;
+    const line = learningPrefLine('trade_face', q);
+    const st = strategySuffixFor(ctx, 'trade_face', q.choice);
+    if (q.choice === 'face') {
+      if (faceLegal) {
+        leads.push(`按你的习惯（${line}）：这回合对面没有嘲讽挡脸，${faceAtk} 点可攻击力直接打脸${st ? `；${st}` : ''}。`);
+      } else {
+        leads.push(`偏好是${line}，但对面有嘲讽挡脸，打不到脸；仍按合法解场/过墙走。`);
+      }
+    } else if (q.choice === 'clear') {
+      const best = trades.filter((t) => t.kills && t.score >= TRADE_MIN_SCORE && t.score > 0).sort((a, b) => b.score - a.score)[0];
+      if (best) {
+        leads.push(`按你的习惯（${line}）：先换：${best.text}。换完对面场攻剩 ${Math.max(0, threatEnemyAttack - best.theirs.atk)}。${st ? `${st}。` : ''}`);
+      }
+    }
+  }
+  if (resource?.qualified) {
+    const q = resource.qualified;
+    const line = learningPrefLine('resource', q);
+    const st = strategySuffixFor(ctx, 'resource', q.choice);
+    const prefType = learningResourcePreference(opts)?.type ?? null;
+    const feasible = hand.filter((c) => c.playable && !c.isCoin && handResourceTypes(c).length);
+    const preferred = (prefType ? feasible.find((c) => handResourceTypes(c).includes(prefType)) : undefined) ?? feasible[0];
+    if (q.choice === 'commit' && preferred) {
+      leads.push(`按你的习惯（${line}）：这回合可考虑先交出资源牌「${preferred.name ?? preferred.cardId}」${st ? `；${st}` : ''}。`);
+    } else if (q.choice === 'hold' && hand.some((c) => handResourceTypes(c).length)) {
+      leads.push(`按你的习惯（${line}）：这回合优先保留资源牌，不先交（除非斩杀/生存必需）${st ? `；${st}` : ''}。`);
+    }
+  }
+  if (leads.length) {
+    candidates.unshift(leads[0]);
+    return { lead: leads.join(' ') };
+  }
+  return {};
+}
+
 
 function extraLearningSuffix(ctx: LearningAdviceContext | undefined, usedLines: string[]): string {
   if (!ctx?.enabled) return '';

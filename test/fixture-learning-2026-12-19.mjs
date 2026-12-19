@@ -46,6 +46,7 @@ export const REPLAY_LINES = [
 
   // 第 6 回合：早先那张同名 投身战争(id=64)已用掉
   line('15:20:00.0000000', 'TAG_CHANGE Entity=GameEntity tag=TURN value=6'),
+  line('15:20:00.0000000', 'TAG_CHANGE Entity=3 tag=CURRENT_PLAYER value=1'),
   line('15:20:00.0000000', 'FULL_ENTITY - Creating ID=64 CardID=BE_142'),
   line('15:20:00.0000000', '    tag=CARDTYPE value=SPELL'),
   line('15:20:00.0000000', '    tag=COST value=3'),
@@ -65,6 +66,7 @@ export const REPLAY_LINES = [
 
   // 第 14 回合：挂了光环（也进 SECRET 区但不是奥秘）
   line('15:31:00.0000000', 'TAG_CHANGE Entity=GameEntity tag=TURN value=14'),
+  line('15:31:00.0000000', 'TAG_CHANGE Entity=3 tag=CURRENT_PLAYER value=1'),
   line('15:31:00.0000000', 'FULL_ENTITY - Creating ID=39 CardID=TIME_700'),
   line('15:31:00.0000000', '    tag=CARDTYPE value=SPELL'),
   line('15:31:00.0000000', '    tag=ZONE value=HAND'),
@@ -82,6 +84,7 @@ export const REPLAY_LINES = [
 
   // 第 15 回合：对手动作
   line('15:32:30.0000000', 'TAG_CHANGE Entity=GameEntity tag=TURN value=15'),
+  line('15:32:30.0000000', 'TAG_CHANGE Entity=2 tag=CURRENT_PLAYER value=1'),
   line('15:32:30.1000000', 'FULL_ENTITY - Creating ID=180 CardID='),
   line('15:32:30.1000000', '    tag=CARDTYPE value=SPELL'),
   line('15:32:30.1000000', '    tag=ZONE value=HAND'),
@@ -95,6 +98,7 @@ export const REPLAY_LINES = [
 
   // 第 16 回合：我方 9 费；手牌：投身战争(49,9费)、坚韧的托雷斯(59,5费)、飞龙机动(117,4费)
   line('15:33:40.0000000', 'TAG_CHANGE Entity=GameEntity tag=TURN value=16'),
+  line('15:33:40.0000000', 'TAG_CHANGE Entity=3 tag=CURRENT_PLAYER value=1'),
   line('15:33:40.0000001', 'TAG_CHANGE Entity=3 tag=RESOURCES value=9'),
   line('15:33:40.0000001', 'TAG_CHANGE Entity=3 tag=RESOURCES_USED value=0'),
   line('15:33:40.0000002', 'TAG_CHANGE Entity=1 tag=CURRENT_PLAYER value=1'),
@@ -138,6 +142,7 @@ export const REPLAY_LINES = [
 
   // 第 17 回合：钢铁魔像随后还击（对手 钢铁魔像 攻击 时序幼龙），随后对手出牌并认输
   line('15:34:00.0000000', 'TAG_CHANGE Entity=GameEntity tag=TURN value=17'),
+  line('15:34:00.0000000', 'TAG_CHANGE Entity=2 tag=CURRENT_PLAYER value=1'),
   line('15:34:00.5000000', 'BLOCK_START BlockType=ATTACK Entity=[entityName=钢铁魔像 id=158 zone=PLAY zonePos=2 cardId=BE_561t player=1] EffectCardId=System.Collections.Generic.List`1[System.String] EffectIndex=0 Target=[entityName=时序幼龙 id=153 zone=PLAY zonePos=1 cardId=TIME_700t player=2] SubOption=-1 '),
   line('15:34:00.5000000', 'BLOCK_END'),
   line('15:34:01.0000000', 'FULL_ENTITY - Creating ID=170 CardID='),

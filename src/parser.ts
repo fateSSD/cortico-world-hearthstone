@@ -1253,6 +1253,19 @@ export class PowerLogParser {
     const value = rawValue.trim();
     const before = entity.tags[rawName];
     entity.tags[rawName] = value;
+    // 数字形式的 CURRENT_PLAYER=1 会重复出现（同一玩家再次轮到时实体 tag 值没变），
+    // 必须在「值没变就返回」之前同步当前行动方/桶，否则 isMyTurn 会停在上一手。
+    if (rawName === 'CURRENT_PLAYER' && value === '1') {
+      const owner = this.playerIdOf(id);
+      if (owner !== null) {
+        this.activePlayer = owner;
+        this.numberedCurrentPlayer = owner;
+        const ownBucket = this.tagsByPlayer[owner - 1];
+        if (ownBucket) ownBucket.CURRENT_PLAYER = '1';
+        const otherBucket = this.tagsByPlayer[owner === 1 ? 1 : 0];
+        if (otherBucket) otherBucket.CURRENT_PLAYER = '0';
+      }
+    }
     if (before === value) return;
 
     // 这局结束了。除了双方的 PLAYSTATE,GameEntity 自己也会报 STATE=COMPLETE / STEP=FINAL_GAMEOVER。
@@ -1348,6 +1361,11 @@ export class PowerLogParser {
       if (on && owner !== null) {
         this.activePlayer = owner;
         this.numberedCurrentPlayer = owner;
+        // 数字形式也要同步"现在轮到谁"的桶，否则换边后旧的 CURRENT_PLAYER=1 会卡住 isMyTurnNow
+        const ownBucket = this.tagsByPlayer[owner - 1];
+        if (ownBucket) ownBucket.CURRENT_PLAYER = '1';
+        const otherBucket = this.tagsByPlayer[owner === 1 ? 1 : 0];
+        if (otherBucket) otherBucket.CURRENT_PLAYER = '0';
         // 第一次出现「谁先动」:这一刻数字和名字会同时给出,是绑定名字↔playerId 的唯一机会
         if (this.firstPlayerId === null && this.firstName === null) {
           this.firstPlayerId = owner;
@@ -1655,6 +1673,8 @@ export class PowerLogParser {
         if (tag(e, 'ZONE') !== 'HAND') continue;
         if (num(tag(e, 'CONTROLLER'), 0) !== localId) continue;
         if (!e.cardId) continue;
+        // 硬币是后手补偿，不是可留换的起手牌
+        if (isCoinCard(e.cardId)) continue;
         cards.push({ entityId: e.id, cardId: e.cardId, name: e.name || cardName(e.cardId), cost: tagNum(e, 'COST', 0) });
       }
       if (cards.length < 2) return;
@@ -1678,18 +1698,21 @@ export class PowerLogParser {
     return { first: this.mulliganFirst, cards: this.mulliganResolved.map((c) => ({ ...c })) };
   }
 
-  /** 稳定对局指纹种子：CREATE_GAME 时间戳 + 模式 + 双方英雄 + 先手 + 起手牌。不含玩家名。 */
+  /**
+   * 稳定对局指纹种子：只用日志内容确定、跨实时与重启回放一致的字段
+   * （CREATE_GAME 时间戳 + 模式/赛制/场景 + 双方英雄 + 先手）。
+   * 绝不依赖可选的起手捕获数量/列表或墙钟 now：同一局实时分批与重启补历史必须得到同一 gameId。
+   */
   identitySeed(): string {
     const s = this.snapshot();
-    const heroes = s ? [s.me.heroCardId, s.opponent.heroCardId].join('/') : '';
-    const hand = (this.mulliganOpening ?? []).map((c) => `${c.cardId}:${c.cost}`).sort().join(',');
+    const heroes = s ? [s.me.heroCardId, s.opponent.heroCardId].filter(Boolean).sort().join('/') : '';
     return [
       this.createLogTs,
       this.gameMeta.gameType,
       this.gameMeta.formatType,
+      String(this.gameMeta.scenarioId ?? 0),
       heroes,
       this.firstPlayerId ?? 0,
-      hand,
     ].join('|');
   }
 

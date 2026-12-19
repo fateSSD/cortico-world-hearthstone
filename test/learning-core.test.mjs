@@ -333,8 +333,8 @@ const TURN_EVENT = {
   delivered: true,
 };
 const SAY_EVENT = {
-  type: 'desktop-pet.self', source: 'desktop-pet', cursor: 119538, ts: '2026-12-19T15:33:54.824+08:00',
-  meta: { kind: 'say' },
+  type: 'desktop-pet.self', source: 'desktop-pet', senderKey: 'desktop-pet.self', cursor: 119538, ts: '2026-12-19T15:33:54.824+08:00',
+  meta: { kind: 'say', beats: [{ text: '投身战争 满 9 费砸出去' }] },
   text: '投身战争 满 9 费砸出去：9/9 带圣盾。让它去撞 6/6 的钢铁魔像，盾挡反伤、魔像直接没了；时序幼龙 再打脸 3 点，他就剩 4 血。',
 };
 
@@ -449,13 +449,13 @@ test('无明显播报时：扩展已送达建议只记录 delivered，并可对�
   assert.equal(ext.comparison.executed.length, 1);
 });
 
-test('规则错误单独归档：费用不够/目标不在场；合法但没执行不算错误', () => {
+test('规则错误单独归档：费用不够/目标非法（直接校验）；不匹配播报目标被丢弃；合法未执行不算错误', () => {
   const state = visible({
     turn: 16, myMana: 3, myManaMax: 3, myHand: [{ id: 49, cardId: 'BE_142', name: '投身战争', cost: 9 }],
     myBoard: [], oppBoard: [{ id: 158, cardId: 'BE_561t', name: '钢铁魔像', atk: 6, health: 6 }],
   });
   const say = {
-    ...SAY_EVENT, text: '投身战争 撞 不存在的怪物，满 9 费砸出去',
+    ...SAY_EVENT, text: '投身战争 撞 不存在的怪物，满 9 费砸出去：9/9 带圣盾<PRIVATE_MARKER>',
   };
   const out = correlateSuggestions({
     gameId: 'g-rules', actions: [], turnStates: [{ turn: 16, state }],
@@ -463,7 +463,15 @@ test('规则错误单独归档：费用不够/目标不在场；合法但没执�
   });
   const kinds = out.ruleErrors.map((r) => r.kind);
   assert.ok(kinds.includes('insufficient_mana'));
-  assert.ok(kinds.includes('invalid_target'));
+  // 播报里目标必须先匹配当时可见场面；不匹配则丢弃，不落任意原文
+  const spoken = out.suggestions.find((s) => s.source === 'speech');
+  assert.equal(spoken.plan.targetName, undefined);
+  assert.equal(JSON.stringify(out).includes('PRIVATE_MARKER'), false);
+  // 目标非法由 validatePlanRules 单独可核（直接喂结构化方案）
+  const invalid = validatePlanRules({
+    kind: 'trade', cards: [], actions: ['trade'], targetName: '不存在的怪物',
+  }, state, 16);
+  assert.ok(invalid.some((r) => r.kind === 'invalid_target'));
   // 合法但未执行：不产生规则错误
   const legal = correlateSuggestions({
     gameId: 'g-legal', actions: SAMPLE_ACTIONS, turnStates: [{ turn: 16, state: T16STATE }],
@@ -574,6 +582,10 @@ test('滚动保留最近 200 局：淘汰最旧并同步重算，旧建议/规�
     assert.equal(data.facts[data.facts.length - 1].gameId, 'r204');
     assert.equal(store.status().eligibleGames, 200);
     assert.equal(data.results.length, 200);
+    // 被淘汰的第 1 局补报/回放不得复活或挤掉新局
+    assert.equal(store.recordGame(factWithId('r0', 'clear'), { gameId: 'r0', result: 'won', endedBy: 'normal', turns: 8 }), 'duplicate');
+    assert.equal(store.snapshotData().facts.length, 200);
+    assert.equal(store.snapshotData().facts.some((f) => f.gameId === 'r0'), false);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 

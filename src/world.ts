@@ -61,7 +61,7 @@ import {
 import { hearthstoneText } from './i18n.ts';
 import type { HearthstoneText } from './i18n.ts';
 import {
-  LearningStore, computeGameId, correlateSuggestions, formatReview as formatLearningReviewText, normalizeLearningSettings, shortHash,
+  LearningStore, computeGameId, correlateSuggestions, formatReview as formatLearningReviewText, isTrustedSpokenSay, normalizeLearningSettings, shortHash,
   visibleStateFromGame, type DeliveredEventLike, type EndedByValue, type FactAction, type LearningAdviceContext,
   type LearningAdviceInput, type LearningResultValue, type LearningSettings, type OpeningCard, type RuleError,
   type SayEventLike, type ScopeContext, type StoredFact, type StoredResult, type StoredSuggestion, type VisibleState,
@@ -720,7 +720,7 @@ const LEARNING_DECL: Decl = {
     + 'evidence shows the actual counts, thresholds, grouping keys (user/mode/deck fingerprint/opponent class/version), and notes on excluded or isolated buckets; '
     + 'review shows one factual advice-vs-action divergence and one next-time suggestion for the latest or given game; '
     + 'exclude / include hide or restore one game by gameId and recompute immediately (the stored fact stays); '
-    + 'rebuild recomputes aggregates from retained facts; clear requires confirm=true (without it only returns a confirmation prompt). '
+    + 'rebuild recomputes aggregates from retained facts; clear requires confirm=true twice within 30 seconds (first call only arms confirmation; without it only returns a prompt). '
     + 'Samples require at least 5 distinct games in the same scenario and a 70% share for a preference; strategy routes need at least 10 games and are observational only. '
     + 'If no sample reaches the threshold, nothing is injected into advice.',
   parameters: {
@@ -794,10 +794,14 @@ export class HearthstoneWorld implements World {
   /** 对局学习：独立本地目录、原子写、坏档降级。 */
   private readonly learning: LearningStore;
   private learningObservedFromStart = false;
+  private learningRecoveryTainted = false;
   private learningPausedDuringGame = false;
   private learningActiveGame = false;
   private learningClearedDuringGame = false;
+  private learningClearPendingAt = 0;
+  private learningClearWindowMs = 30_000;
   private learningDeliveredEvents: DeliveredEventLike[] = [];
+  private learningRuns = new Set<string>();
   private tail: PowerLogTail | null = null;
   private status: WatchStatus = { phase: 'no-log', path: null, note: '还没开始读日志。' };
   /**
@@ -1006,9 +1010,13 @@ export class HearthstoneWorld implements World {
 
   /* ---------- 对局学习（仅传统对战；暂停/坏档不影响陪打） ---------- */
 
+  private learningEnabledNow(): boolean {
+    return this.cfg.learningEnabled !== false;
+  }
+
   private learningSettings(): LearningSettings {
     return normalizeLearningSettings({
-      enabled: this.cfg.learningEnabled !== false,
+      enabled: this.learningEnabledNow(),
       minGames: this.cfg.learningMinGames,
       minShare: this.cfg.learningMinShare,
       minStrategyGames: this.cfg.learningMinStrategyGames,
@@ -1025,11 +1033,22 @@ export class HearthstoneWorld implements World {
     }
   }
 
-  private learningDeckFingerprint(): string {
+  /** 卡组指纹按模式隔离：竞技场只看竞技场牌组（无则 unknown），绝不拿导入构造码覆盖；构造才看导入码。 */
+  private learningDeckFingerprint(snapshot?: GameSnapshot | null): string {
     try {
+      if (snapshot) {
+        const meta = snapshot.meta;
+        if (arenaModeFromMeta(meta)) {
+          return this.arenaDeck.length ? shortHash(this.arenaDeck.join(','), 16) : 'unknown';
+        }
+        const gt = (meta?.gameType ?? '').toUpperCase();
+        const constructed = gt === 'GT_RANKED' || gt === 'GT_CASUAL' || gt === 'GT_VS_FRIEND' || gt === 'GT_TAVERNBRAWL' || gt === 'GT_VS_AI';
+        if (!constructed) return 'unknown';
+        const deck = this.importedDeck;
+        return deck?.code ? shortHash(deck.code, 16) : 'unknown';
+      }
       const deck = this.importedDeck;
       if (deck?.code) return shortHash(deck.code, 16);
-      if (this.arenaDeck.length) return shortHash(this.arenaDeck.join(','), 16);
     } catch { /* 取不到就标 unknown */ }
     return 'unknown';
   }
@@ -1042,11 +1061,11 @@ export class HearthstoneWorld implements World {
   }
 
   private learningScope(snapshot: GameSnapshot | null): ScopeContext {
-    const localId = snapshot?.localPlayerId ?? this.parser.localPlayerId();
     return {
-      profileKey: `local:${localId || 'unknown'}`,
+      // 稳定本地用户键：不按 localPlayerId 座位分桶（同一用户换边同桶）
+      profileKey: 'local-user',
       mode: this.learningModeOf(snapshot),
-      deckFingerprint: this.learningDeckFingerprint(),
+      deckFingerprint: this.learningDeckFingerprint(snapshot),
       oppClass: snapshot?.opponent.heroClass || 'unknown',
       versionKey: this.learningVersionKey(),
     };
@@ -1091,7 +1110,7 @@ export class HearthstoneWorld implements World {
   }
 
   private learningAdviceContext(snapshot: GameSnapshot | null): LearningAdviceContext | undefined {
-    if (!snapshot || snapshot.ended || this.cfg.learningEnabled === false) return undefined;
+    if (!snapshot || snapshot.ended || !this.learningEnabledNow()) return undefined;
     try {
       const ctx = this.learning.adviceContext(this.learningScope(snapshot), this.learningAdviceInput(snapshot));
       return ctx.enabled ? ctx : undefined;
@@ -1102,8 +1121,9 @@ export class HearthstoneWorld implements World {
   }
 
   private noteLearningDelivered(ev: DeliveredEventLike): void {
-    if (this.cfg.learningEnabled === false) return;
+    if (!this.learningEnabledNow()) return;
     if (!this.learningActiveGame && !this.parser.inGame) return;
+    if (ev.run) this.learningRuns.add(ev.run);
     this.learningDeliveredEvents.push(ev);
     if (this.learningDeliveredEvents.length > 120) this.learningDeliveredEvents = this.learningDeliveredEvents.slice(-120);
   }
@@ -1114,19 +1134,25 @@ export class HearthstoneWorld implements World {
     const knownMode = mode !== 'unknown';
     const recoveryOk = this.router.context.recovery.syncStatus === 'FULL'
       && this.router.context.recovery.recoveryReason === 'NONE';
-    const observedStart = this.learningObservedFromStart && !initial && recoveryOk;
+    const observedStart = this.learningObservedFromStart && !initial && recoveryOk && !this.learningRecoveryTainted;
+    const endedBy: EndedByValue = snapshot.endedBy ?? 'unknown';
+    const result: LearningResultValue = snapshot.result ?? 'unknown';
+    const resultKnown = result === 'won' || result === 'lost' || result === 'tied';
     let eligible = true;
     let excludedReason: string | undefined;
     if (!observedStart) {
       eligible = false;
       excludedReason = initial
         ? 'history_replay'
-        : !recoveryOk
-          ? `recovery_${this.router.context.recovery.recoveryReason.toLowerCase()}`
+        : (this.learningRecoveryTainted || !recoveryOk)
+          ? (recoveryOk ? 'recovery_or_reconnect' : `recovery_${this.router.context.recovery.recoveryReason.toLowerCase()}`)
           : 'mid_game_or_partial';
     } else if (!knownMode) {
       eligible = false;
       excludedReason = 'unknown_mode';
+    } else if (!resultKnown) {
+      eligible = false;
+      excludedReason = 'unknown_result';
     }
     const keep = parseKeepCards(this.cfg.keepCards);
     const mf = this.parser.mulliganFacts();
@@ -1160,11 +1186,11 @@ export class HearthstoneWorld implements World {
       endedAt,
       mode,
       versionKey: this.learningVersionKey(),
-      deckFingerprint: this.learningDeckFingerprint(),
+      deckFingerprint: this.learningDeckFingerprint(snapshot),
       myClass: snapshot.me.heroClass || 'unknown',
       oppClass: snapshot.opponent.heroClass || 'unknown',
       localPlayerId: localId || 'unknown',
-      profileKey: `local:${localId || 'unknown'}`,
+      profileKey: 'local-user',
       eligible,
       ...(excludedReason ? { excludedReason } : {}),
       turns: snapshot.turn,
@@ -1173,17 +1199,12 @@ export class HearthstoneWorld implements World {
       turnStates: [...stateByTurn.entries()].sort((a, b) => a[0] - b[0]).map(([turn, state]) => ({ turn, state })),
       actions,
     };
-    const endedBy: EndedByValue = snapshot.endedBy ?? 'unknown';
-    const result: LearningResultValue = snapshot.result ?? 'unknown';
     return { fact, result: { gameId, result, endedBy, turns: snapshot.turn } };
   }
 
   /**
-   * 当前对局在事件库里对应的时间窗。
-   *
-   * 优先用本局 Power.log 的 CREATE_GAME 时刻到末条日志时刻（日期取本局 startedAt 的日期与偏移），
-   * 这样离线整批重放时也能得到真实局内时间窗；只有当日志时间窗不覆盖本局观测时刻时才退回
-   * 观测起止 ±3 秒（小容差，绝不使用 15 分钟级别的宽窗）。
+   * 当前对局在事件库里对应的时间窗（幂等、无墙钟依赖）。
+   * 优先 Power.log CREATE_GAME→末条日志的局内时间窗；日志窗不覆盖观测时刻时退回观测起止 ±1.5 秒。
    */
   private learningStoreWindow(fact: StoredFact): { fromMs: number; toMs: number; fromTs: string; toTs: string } | null {
     const obsFrom = Date.parse(fact.startedAt);
@@ -1204,13 +1225,11 @@ export class HearthstoneWorld implements World {
     const offset = /T[^+-]*(Z|[+-]\d{2}:\d{2})$/.exec(fact.startedAt)?.[1] ?? 'Z';
     const lw = this.parser.gameLogWindow();
     if (datePart && lw.start && lw.end) {
-      const a = combine(lw.start, offset, datePart);
-      const b = combine(lw.end, offset, datePart);
-      if (a !== null && b !== null) {
-        // 跨午夜：日志只有 HH:MM:SS，结束时刻小于开始时刻时按次日处理
-        const bAdj = b < a ? b + 24 * 60 * 60 * 1000 : b;
-        const logWin = make(a, bAdj);
-        // 日志窗覆盖了本局观测时刻才信它（真实实时对局）；否则离线重放时间错位时用观测窗。
+      const aTime = combine(lw.start, offset, datePart);
+      const bTime = combine(lw.end, offset, datePart);
+      if (aTime !== null && bTime !== null) {
+        const bAdj = bTime < aTime ? bTime + 24 * 60 * 60 * 1000 : bTime;
+        const logWin = make(aTime, bAdj);
         const covers = !Number.isFinite(obsFrom) || !Number.isFinite(obsTo)
           || (obsFrom >= logWin.fromMs && obsFrom <= logWin.toMs);
         if (covers) return logWin;
@@ -1220,11 +1239,12 @@ export class HearthstoneWorld implements World {
     return null;
   }
 
-  private storeLearningEvents(window: { fromMs: number; toMs: number; fromTs: string; toTs: string } | null): { delivered: DeliveredEventLike[]; says: SayEventLike[] } {
+  private storeLearningEvents(window: { fromMs: number; toMs: number; fromTs: string; toTs: string } | null): { delivered: DeliveredEventLike[]; says: SayEventLike[]; runs: string[] } {
     const delivered: DeliveredEventLike[] = [];
     const says: SayEventLike[] = [];
+    const runs = new Set<string>();
     const store = this.host?.store;
-    if (!store || typeof store.range !== 'function') return { delivered, says };
+    if (!store || typeof store.range !== 'function') return { delivered, says, runs: [] };
     const inWindow = (ts?: string): boolean => {
       if (!window) return true;
       if (!ts) return false;
@@ -1237,8 +1257,10 @@ export class HearthstoneWorld implements World {
         ...(window ? { fromTs: window.fromTs, toTs: window.toTs } : {}),
       }) ?? [];
       for (const ev of hs) {
+        if (ev.source !== 'hearthstone') continue;
         if (ev.type !== 'hearthstone.turn' && ev.type !== 'hearthstone.mulligan' && ev.type !== 'hearthstone.ask' && ev.type !== 'hearthstone.alert') continue;
         if (!inWindow(ev.ts)) continue;
+        if (ev.run) runs.add(ev.run);
         const meta = ev.meta as Record<string, unknown> | undefined;
         if (meta?.learningDiscarded === true) continue;
         const deliveredFlag = (ev as EventEnvelope & { delivered?: boolean }).delivered;
@@ -1252,6 +1274,9 @@ export class HearthstoneWorld implements World {
           delivered: deliveredFlag !== false,
           ...(ev.source ? { source: ev.source } : {}),
           ...(meta ? { meta } : {}),
+          ...(ev.run ? { run: ev.run } : {}),
+          ...(ev.origin ? { origin: ev.origin } : {}),
+          ...(ev.contextDelivery ? { contextDelivery: ev.contextDelivery } : {}),
         });
       }
       const pet = store.range({
@@ -1261,20 +1286,26 @@ export class HearthstoneWorld implements World {
       for (const ev of pet) {
         if (!inWindow(ev.ts)) continue;
         const meta = ev.meta as Record<string, unknown> | undefined;
-        if (ev.type === 'desktop-pet.self' && meta && typeof meta.kind === 'string' && meta.kind !== 'say') continue;
-        says.push({
+        const candidate: SayEventLike = {
           ...(typeof ev.cursor === 'number' ? { cursor: ev.cursor } : {}),
           ...(ev.ts ? { ts: ev.ts } : {}),
           ...(ev.type ? { type: ev.type } : {}),
           ...(ev.source ? { source: ev.source } : {}),
+          ...(ev.senderKey ? { senderKey: ev.senderKey } : {}),
           text: ev.text ?? '',
           ...(meta ? { meta } : {}),
-        });
+          ...(ev.run ? { run: ev.run } : {}),
+          ...(ev.origin ? { origin: ev.origin } : {}),
+          ...(ev.contextDelivery ? { contextDelivery: ev.contextDelivery } : {}),
+        };
+        // 严格白名单：普通消息 / 非 self / 非 say / 空 beats / 未完成事件直接丢弃，连内存都不进。
+        if (!isTrustedSpokenSay(candidate)) continue;
+        says.push(candidate);
       }
     } catch (error) {
       this.log?.warn(`读取事件库做学习对照失败（已忽略）：${(error as Error).message}`);
     }
-    return { delivered, says };
+    return { delivered, says, runs: [...runs] };
   }
 
   private recordLearningGame(snapshot: GameSnapshot, initial: boolean): void {
@@ -1283,7 +1314,7 @@ export class HearthstoneWorld implements World {
     this.learningClearedDuringGame = false;
     const liveDelivered = this.learningDeliveredEvents;
     this.learningDeliveredEvents = [];
-    if (this.cfg.learningEnabled === false || this.learningPausedDuringGame) return;
+    if (!this.learningEnabledNow() || this.learningPausedDuringGame) return;
     if (clearedDuringGame) return;
     const { fact, result } = this.buildLearningFact(snapshot, initial);
     let outcome;
@@ -1297,6 +1328,9 @@ export class HearthstoneWorld implements World {
     try {
       const window = this.learningStoreWindow(fact);
       const fromStore = this.storeLearningEvents(window);
+      const runs = new Set<string>([...this.learningRuns, ...fromStore.runs]);
+      for (const e of liveDelivered) if (e.run) runs.add(e.run);
+      this.learningRuns = new Set<string>();
       const mergeKey = (e: DeliveredEventLike): string => `${e.type}|${e.senderKey ?? ''}|${e.cursor ?? e.ts ?? ''}`;
       const deliveredMap = new Map<string, DeliveredEventLike>();
       for (const e of [...liveDelivered, ...fromStore.delivered]) deliveredMap.set(mergeKey(e), e);
@@ -1308,6 +1342,8 @@ export class HearthstoneWorld implements World {
           turnStates: fact.turnStates,
           deliveredEvents: [...deliveredMap.values()],
           says,
+          runs: [...runs],
+          gameDate: fact.startedAt,
         });
         this.learning.recordSuggestions(fact.gameId, correlated.suggestions, correlated.ruleErrors);
       }
@@ -1316,10 +1352,30 @@ export class HearthstoneWorld implements World {
     }
   }
 
-  private clearLearningAll(): void {
-    this.learning.clear();
+  private currentLearningGameId(): string | null {
+    try {
+      if (this.parser.inGame) return computeGameId(this.parser.identitySeed());
+    } catch { /* 取不到就不带屏障 */ }
+    return null;
+  }
+
+  private clearLearningAll(): boolean {
+    const currentId = this.currentLearningGameId();
+    const ok = this.learning.clear(currentId ? [currentId] : []);
+    if (!ok) {
+      this.log?.warn('学习记录清空失败：无法写入磁盘（旧记录保持未清除）。');
+      return false;
+    }
     if (this.learningActiveGame) this.learningClearedDuringGame = true;
     this.learningDeliveredEvents = [];
+    this.learningRuns.clear();
+    this.learningClearPendingAt = 0;
+    return true;
+  }
+
+  private learningClearArmed(): boolean {
+    return this.learningClearPendingAt > 0
+      && this.nowMs() - this.learningClearPendingAt <= this.learningClearWindowMs;
   }
 
   private learningReceipt(args: Record<string, unknown>): string {
@@ -1331,35 +1387,58 @@ export class HearthstoneWorld implements World {
     if (action === 'review') return this.learning.formatReview(this.learningScope(snapshot), gameId || undefined);
     if (action === 'exclude') {
       if (!gameId) return 'exclude 需要提供 gameId（可从 status 的最近对局列表里找）。';
-      const ok = this.learning.exclude(gameId);
-      return ok
-        ? `已排除 ${gameId} 并立刻重算统计（原事实保留但不计偏好/策略）。`
-        : `没有找到可排除的对局：${gameId}`;
+      try {
+        const ok = this.learning.exclude(gameId);
+        return ok
+          ? `已排除 ${gameId} 并立刻重算统计（原事实保留但不计偏好/策略）。`
+          : `没有找到可排除的对局：${gameId}`;
+      } catch (error) {
+        return `排除失败：${(error as Error).message}`;
+      }
     }
     if (action === 'include') {
       if (!gameId) return 'include 需要提供 gameId。';
-      const ok = this.learning.include(gameId);
-      return ok
-        ? `已恢复 ${gameId} 并立刻重算统计。`
-        : `对局 ${gameId} 不在排除列表里（或记录不存在）。`;
+      try {
+        const ok = this.learning.include(gameId);
+        return ok
+          ? `已恢复 ${gameId} 并立刻重算统计。`
+          : `对局 ${gameId} 不在排除列表里（或记录不存在）。`;
+      } catch (error) {
+        return `恢复失败：${(error as Error).message}`;
+      }
     }
     if (action === 'rebuild') {
-      const d = this.learning.rebuild();
-      return `已按保留事实重建聚合：可用 ${d.eligibleGames} 局，达标偏好 ${new Set(d.preferences.filter((p) => p.qualified).map((p) => `${p.scopeKey}|${p.category}|${p.scenarioKey}`)).size} 条，可展示策略路线 ${d.strategies.filter((s) => s.displayable).length} 条。`;
+      try {
+        const d = this.learning.rebuild();
+        return `已按保留事实重建聚合：可用 ${d.eligibleGames} 局，达标偏好 ${new Set(d.preferences.filter((p) => p.qualified).map((p) => `${p.scopeKey}|${p.category}|${p.scenarioKey}`)).size} 条，可展示策略路线 ${d.strategies.filter((s) => s.displayable).length} 条。`;
+      } catch (error) {
+        return `重算失败：${(error as Error).message}`;
+      }
     }
     if (action === 'clear') {
-      if (args.confirm !== true) {
-        return '清空对局学习记录不可恢复：请在调用时带 confirm=true 二次确认；本次未清空。';
+      const confirmed = args.confirm === true;
+      const armed = this.learningClearArmed();
+      if (!confirmed) {
+        return armed
+          ? '清空对局学习记录尚未完成：请在 30 秒内再次调用并带 confirm=true 二次确认；本次未清空。'
+          : '清空对局学习记录不可恢复：请带 confirm=true 调用，并在 30 秒内再次确认；本次未清空。';
       }
-      this.clearLearningAll();
-      return '已清空对局学习记录（已写入清空屏障，旧补报不会复活）。';
+      if (!armed) {
+        this.learningClearPendingAt = this.nowMs();
+        return '清空对局学习记录需要二次确认：请在 30 秒内再次调用 hearthstone_learning(action="clear", confirm=true)；本次未清空。';
+      }
+      this.learningClearPendingAt = 0;
+      const ok = this.clearLearningAll();
+      return ok
+        ? '已清空对局学习记录（已写入清空屏障，旧补报不会复活）。'
+        : '清空失败：学习记录写盘失败，旧记录未清除。';
     }
     return `hearthstone_learning 不认识 action=${action}；可用 status / evidence / review / exclude / include / rebuild / clear。`;
   }
 
   /** 只给 hearthstone_last_game 追加的复盘对照；无记录/暂停时返回空串（保持旧输出）。 */
   private learningReviewText(gameId?: string): string {
-    if (this.cfg.learningEnabled === false) return '';
+    if (!this.learningEnabledNow()) return '';
     try {
       const st = this.learning.status();
       if (!st.totalFacts) return '';
@@ -1679,6 +1758,18 @@ export class HearthstoneWorld implements World {
 
     // 1. 路由锚点与恢复事件（中途接入 / 断线重连 / 不支持模式 / 降级）
     const routerEvents = routed.routerEvents;
+    // 学习恢复粘性：即使本批无 constructedDelta（router 仅发重连/降级锚点）也要先污染本局
+    if (routerEvents.length > 0) {
+      this.learningRecoveryTainted = true;
+      this.learningObservedFromStart = false;
+    }
+    {
+      const recNow = this.router.context.recovery;
+      if (recNow.syncStatus !== 'FULL' || recNow.recoveryReason !== 'NONE') {
+        this.learningRecoveryTainted = true;
+        this.learningObservedFromStart = false;
+      }
+    }
     // 2. 酒馆战棋事件流
     if (routed.state === 'ACTIVE_BG' || routed.bgEvents.length > 0) {
       // 清空上一局传统对战快照，防止面板/问询读取残留数据
@@ -1828,20 +1919,35 @@ export class HearthstoneWorld implements World {
     if (gameStarted) {
       this.learningActiveGame = true;
       this.learningObservedFromStart = !initial;
-      this.learningPausedDuringGame = this.cfg.learningEnabled === false;
+      this.learningRecoveryTainted = initial;
+      this.learningPausedDuringGame = !this.learningEnabledNow();
       this.learningClearedDuringGame = false;
       this.learningDeliveredEvents = [];
+      this.learningRuns.clear();
     } else if (!this.learningActiveGame) {
       this.learningActiveGame = true;
       this.learningObservedFromStart = false;
-      this.learningPausedDuringGame = this.cfg.learningEnabled === false;
+      this.learningRecoveryTainted = true;
+      this.learningPausedDuringGame = !this.learningEnabledNow();
       this.learningDeliveredEvents = [];
+      this.learningRuns.clear();
     }
-    if (initial) this.learningObservedFromStart = false;
-    if (this.cfg.learningEnabled === false) this.learningPausedDuringGame = true;
+    if (initial) {
+      this.learningObservedFromStart = false;
+      this.learningRecoveryTainted = true;
+    }
+    if (!this.learningEnabledNow()) this.learningPausedDuringGame = true;
+    if (routerEvents.length > 0) {
+      // 同一批或分批出现中途接入/重连/降级锚点：粘性污染本局，即使之后 context 恢复 FULL/NONE 也不计学习
+      this.learningRecoveryTainted = true;
+      this.learningObservedFromStart = false;
+    }
     {
       const rec = this.router.context.recovery;
-      if (rec.syncStatus !== 'FULL' || rec.recoveryReason !== 'NONE') this.learningObservedFromStart = false;
+      if (rec.syncStatus !== 'FULL' || rec.recoveryReason !== 'NONE') {
+        this.learningRecoveryTainted = true;
+        this.learningObservedFromStart = false;
+      }
     }
 
     this.status = {
@@ -2006,7 +2112,8 @@ export class HearthstoneWorld implements World {
             });
             // 旧宿主在 pushEvent resolve 后拿到真实 cursor；现代宿主只认 onEventsSettled(delivered)。
             if (res.status === 'delivered' && res.cursor !== undefined) {
-              this.settleTurnAttempt(attempt, res.cursor, 'delivered', isoAtMs(this.nowMs()), this.pendingTurns.get(attempt)?.text);
+              const pendingTurn = this.pendingTurns.get(attempt);
+              this.settleTurnAttempt(attempt, res.cursor, 'delivered', isoAtMs(this.nowMs()), pendingTurn?.text, res.run);
             } else if (res.status !== 'deferred') {
               clearTurnSlot();
             }
@@ -2502,7 +2609,7 @@ export class HearthstoneWorld implements World {
     this.queuedTurnAttempt = 0;
   }
 
-  private settleTurnAttempt(attempt: number, cursor: number, outcome: 'delivered' | 'discarded', ts?: string, eventText?: string): void {
+  private settleTurnAttempt(attempt: number, cursor: number, outcome: 'delivered' | 'discarded', ts?: string, eventText?: string, run?: string): void {
     if (!Number.isSafeInteger(cursor) || cursor < 0) return;
     const pending = this.pendingTurns.get(attempt) ?? this.retiredTurnAttempts.get(attempt);
     if (!pending || (pending.cursor !== undefined && pending.cursor !== cursor)) return;
@@ -2533,6 +2640,7 @@ export class HearthstoneWorld implements World {
             ts: ts ?? isoAtMs(this.nowMs()),
             text: eventText ?? pending.text ?? '',
             delivered: true,
+            ...(run ? { run } : {}),
           });
         }
       }
@@ -2550,7 +2658,7 @@ export class HearthstoneWorld implements World {
       if (typeof attempt !== 'number' || !Number.isSafeInteger(attempt)) continue;
       const pending = this.pendingTurns.get(attempt) ?? this.retiredTurnAttempts.get(attempt);
       if (!pending || pending.senderKey !== ev.senderKey) continue;
-      this.settleTurnAttempt(attempt, ev.cursor, outcome, ev.ts, ev.text);
+      this.settleTurnAttempt(attempt, ev.cursor, outcome, ev.ts, ev.text, ev.run);
     }
   }
 
@@ -3596,7 +3704,7 @@ export class HearthstoneWorld implements World {
     text: string,
     trigger: TriggerMode,
     opts?: { tags?: EventTag[]; meta?: Record<string, unknown>; deferredRender?: () => string | null },
-  ): Promise<{ status: 'deferred' | 'delivered' | 'archived' | 'not-sent'; cursor?: number }> {
+  ): Promise<{ status: 'deferred' | 'delivered' | 'archived' | 'not-sent'; cursor?: number; run?: string }> {
     const host = this.host;
     if (!host) return { status: 'not-sent' };
     if (opts?.deferredRender && typeof host.pushDeferred === 'function' && host.pushDeferred.length > 0) {
@@ -3631,11 +3739,13 @@ export class HearthstoneWorld implements World {
         ts: envelope.ts,
         text: finalText,
         delivered: true,
+        ...(envelope.run ? { run: envelope.run } : {}),
       });
     }
     return {
       status,
       ...(typeof envelope.cursor === 'number' ? { cursor: envelope.cursor } : {}),
+      ...(envelope.run ? { run: envelope.run } : {}),
     };
   }
 
@@ -4326,20 +4436,36 @@ export class HearthstoneWorld implements World {
     }
     if (method === 'learningClear') {
       const confirmed = args[0] === true || args[0] === 'confirm';
+      const armed = this.learningClearArmed();
       if (!confirmed) {
-        return { ok: false, needConfirm: true, message: '清空对局学习记录不可恢复，需要二次确认（再次带确认调用）。', ...this.panelPayload() };
+        return { ok: false, needConfirm: true, message: '清空对局学习记录不可恢复，需要二次确认；本次未清空。', ...this.panelPayload() };
       }
-      this.clearLearningAll();
-      return { ok: true, message: '已清空对局学习记录（写入清空屏障）。', ...this.panelPayload() };
+      if (!armed) {
+        this.learningClearPendingAt = this.nowMs();
+        return { ok: false, needConfirm: true, message: '清空对局学习记录需要二次确认：请在 30 秒内再次点击确认；本次未清空。', ...this.panelPayload() };
+      }
+      this.learningClearPendingAt = 0;
+      const ok = this.clearLearningAll();
+      return ok
+        ? { ok: true, message: '已清空对局学习记录（写入清空屏障）。', ...this.panelPayload() }
+        : { ok: false, message: '清空失败：学习记录写盘失败，旧记录未清除。', ...this.panelPayload() };
     }
     if (method === 'learningExclude') {
       const id = String(args[0] ?? '').trim();
-      const ok = id ? this.learning.exclude(id) : false;
-      return { ok, ...(ok ? { message: `已排除 ${id} 并重算。` } : { message: '没有找到该对局。' }), ...this.panelPayload() };
+      try {
+        const ok = id ? this.learning.exclude(id) : false;
+        return { ok, ...(ok ? { message: `已排除 ${id} 并重算。` } : { message: '没有找到该对局。' }), ...this.panelPayload() };
+      } catch (error) {
+        return { ok: false, message: `排除失败：${(error as Error).message}`, ...this.panelPayload() };
+      }
     }
     if (method === 'learningRebuild') {
-      this.learning.rebuild();
-      return { ok: true, message: '已按保留事实重算学习统计。', ...this.panelPayload() };
+      try {
+        this.learning.rebuild();
+        return { ok: true, message: '已按保留事实重算学习统计。', ...this.panelPayload() };
+      } catch (error) {
+        return { ok: false, message: `重算失败：${(error as Error).message}`, ...this.panelPayload() };
+      }
     }
     if (method === 'learningEvidence') {
       const snapshot = this.lastSnapshot ?? this.parser.snapshot();
@@ -4350,7 +4476,10 @@ export class HearthstoneWorld implements World {
 
   private setLearningEnabled(next: boolean): void {
     this.opts.persist({ learningEnabled: next });
-    if (!next && this.learningActiveGame) this.learningPausedDuringGame = true;
+    if (!next) {
+      if (this.learningActiveGame) this.learningPausedDuringGame = true;
+      this.learningClearPendingAt = 0;
+    }
     this.log?.info(`对局学习开关:${next ? '开' : '暂停'}`);
   }
 
@@ -4789,7 +4918,13 @@ export class HearthstoneWorld implements World {
           : 'Irreversibly clears local learning data (constructed match facts, advice comparisons, preference and strategy stats); a clear barrier prevents old replays from reviving it.',
         stat: () => safeStat(() => this.learning.storageStat(zh)),
         clear: () => {
-          this.clearLearningAll();
+          this.learningClearPendingAt = 0;
+          const ok = this.clearLearningAll();
+          if (!ok) {
+            return zh
+              ? '清空失败：学习记录无法写入磁盘，旧记录未清除。'
+              : 'Clear failed: learning data could not be written; existing records were not removed.';
+          }
           return zh ? '已清空对局学习记录。' : 'Match learning data cleared.';
         },
       },
