@@ -1,8 +1,8 @@
 {
   "name": "cortico-world-hearthstone",
-  "version": "2.0.5",
+  "version": "2.1.0",
   "type": "module",
-  "description": "陪打炉石 2.0 双模式版（需 Coopani 0.2.22+｜QQ 群 284525159）：只读本地 Power.log，自动识别传统对战（天梯/竞技场）与酒馆战棋（8 人单人模式）。传统对战看血甲/随从/斩杀/双边记牌器与复盘；酒馆战棋实时报本数/金币/商店/三类声明式赛季机制槽位与开战前对手阵容历史，支持中途接入冷回放与断线重连恢复，面板同步战棋状态（战棋仅陪打不代打）。",
+  "description": "陪打炉石 2.1 双模式版，传统对战支持本地对局学习，默认开启，可暂停或清空（需 Coopani 0.2.22+｜QQ 群 284525159）：只读本地 Power.log，自动识别传统对战（天梯/竞技场）与酒馆战棋（8 人单人模式）。传统对战看血甲/随从/斩杀/双边记牌器与复盘；酒馆战棋实时报本数/金币/商店/三类声明式赛季机制槽位与开战前对手阵容历史，支持中途接入冷回放与断线重连恢复，面板同步战棋状态（战棋仅陪打不代打）。",
   "author": {
     "name": "Mr.Q",
     "email": "623263325@qq.com",
@@ -45,11 +45,11 @@
     "locales": {
       "en": {
         "displayName": "Hearthstone Companion",
-        "description": "Hearthstone Companion 2.0 (Coopani 0.2.22+ · QQ group 284525159): read-only Power.log watcher now supporting both Constructed (Ranked/Arena) and 8-player solo Battlegrounds, switching cleanly per match while pausing safely in unsupported modes like Duos. Constructed tracks heroes, board, hand, lethal math, deck trackers and post-game diary; Battlegrounds tracks hero picks, minion pool, tier, gold, tavern shop, declarative season mechanics (anomalies, trinkets, quests, buddies, timewarped taverns), pre-combat opponent boards, and combat results — with mid-game cold replay, reconnect gap disclosure, and a 3-layer offline card catalog (`hs_lookup_card`). Read-only; auto-play is disabled in Battlegrounds, and the bundled figure pack can be installed in one click from the extension panel into `data/figures/`."
+        "description": "Hearthstone Companion 2.1 with local Constructed match learning enabled by default (Coopani 0.2.22+ · QQ group 284525159): read-only Power.log watcher now supporting both Constructed (Ranked/Arena) and 8-player solo Battlegrounds, switching cleanly per match while pausing safely in unsupported modes like Duos. Constructed tracks heroes, board, hand, lethal math, deck trackers and post-game diary; Battlegrounds tracks hero picks, minion pool, tier, gold, tavern shop, declarative season mechanics (anomalies, trinkets, quests, buddies, timewarped taverns), pre-combat opponent boards, and combat results — with mid-game cold replay, reconnect gap disclosure, and a 3-layer offline card catalog (`hs_lookup_card`). Read-only; auto-play is disabled in Battlegrounds, and the bundled figure pack can be installed in one click from the extension panel into `data/figures/`."
       },
       "zh": {
         "displayName": "炉石陪打",
-        "description": "陪打炉石 2.0 双模式版（需 Coopani 0.2.22 以上，反馈 QQ 群 284525159）：只读本地 `Power.log` 日志，自动切换**传统对战（天梯/竞技场）**与**酒馆战棋（8 人单人模式）**。\n\n**传统对战**：实时看双方血甲、场面、手牌、水晶与斩杀下界，带双边多卡组记牌器（支持联网搜主流对手卡组）、出牌立场档案与逐局复盘日记。\n\n**酒馆战棋**：实时看选英雄与本局可用种族、酒馆等级与升本费、金币、商店随从/法术、三连/机制多选一弹窗，以及由 `bg_season_rules.json` 声明式驱动的三类赛季机制槽位（畸变、饰品、任务、伙伴、时空扭曲酒馆等）；开战前精准截帧对手阵容存进交战历史，战后报胜负伤血与最终排名。\n\n**中途接入与断线恢复**：局中启动自动静默冷回放追平当前局面（不刷历史屏）；支持进程内与客户端重启重连，并诚实披露缺失交战记录；双打/佣兵等未支持模式主动暂停解析。\n\n**三层本地双模式卡库**：内嵌瘦身词典（`Build 258741`，战棋 5041 + 传统 7630 条）支持热缓存包与 `{dataDir}/hearthstone-cards/mods/bg_season_override.json` 首日应急补丁覆写，`hs_lookup_card` 支持「铜须」「瑞文」等别名查卡。\n\n**红线与面板**：不碰游戏进程与内存、不内置胜率模拟；第一次启动会自动补齐 `Power.log`（含 `Verbose=true`）并关闭 10MB 上限；扩展面板已同步接入战棋实时状态、问询按钮、禁代打保护与一键安装对局形象包至 `data/figures/`。"
+        "description": "陪打炉石 2.1 双模式版，传统对战支持本地对局学习，默认开启，可暂停或清空（需 Coopani 0.2.22 以上，反馈 QQ 群 284525159）：只读本地 `Power.log` 日志，自动切换**传统对战（天梯/竞技场）**与**酒馆战棋（8 人单人模式）**。\n\n**传统对战**：实时看双方血甲、场面、手牌、水晶与斩杀下界，带双边多卡组记牌器（支持联网搜主流对手卡组）、出牌立场档案与逐局复盘日记。\n\n**酒馆战棋**：实时看选英雄与本局可用种族、酒馆等级与升本费、金币、商店随从/法术、三连/机制多选一弹窗，以及由 `bg_season_rules.json` 声明式驱动的三类赛季机制槽位（畸变、饰品、任务、伙伴、时空扭曲酒馆等）；开战前精准截帧对手阵容存进交战历史，战后报胜负伤血与最终排名。\n\n**中途接入与断线恢复**：局中启动自动静默冷回放追平当前局面（不刷历史屏）；支持进程内与客户端重启重连，并诚实披露缺失交战记录；双打/佣兵等未支持模式主动暂停解析。\n\n**三层本地双模式卡库**：内嵌瘦身词典（`Build 258741`，战棋 5041 + 传统 7630 条）支持热缓存包与 `{dataDir}/hearthstone-cards/mods/bg_season_override.json` 首日应急补丁覆写，`hs_lookup_card` 支持「铜须」「瑞文」等别名查卡。\n\n**红线与面板**：不碰游戏进程与内存、不内置胜率模拟；第一次启动会自动补齐 `Power.log`（含 `Verbose=true`）并关闭 10MB 上限；扩展面板已同步接入战棋实时状态、问询按钮、禁代打保护与一键安装对局形象包至 `data/figures/`。"
       }
     },
     "webUiClient": "webui/panel.js",
