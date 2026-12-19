@@ -1606,7 +1606,10 @@ export class HearthstoneWorld implements World {
       const extraEnd = rec.summary ?? (snapshot.meta?.gameType && snapshot.meta.gameType !== 'UNKNOWN'
         ? this.progress.briefForMeta(snapshot.meta)
         : undefined);
-      const text = endText(snapshot, extraEnd);
+      // 复盘误把「建议」当「实际打出」过：game.end 必须带上实际动作记录与防误归因约束。
+      // parser 的 actions 在 ended 这一刻仍保留着收尾前动作（下一次 CREATE_GAME 才 reset）。
+      const actions = this.parser.recent(this.cfg.historySize);
+      const text = endText(snapshot, extraEnd, actions);
       if (initial) {
         // 补历史期间不开口(那局可能早就打完了),先记着,等补完再看日志还新不新鲜
         this.pendingEnd = { result: snapshot.result, text, key };
@@ -3379,7 +3382,7 @@ export class HearthstoneWorld implements World {
     }
     const actions = this.parser.recent(5);
     const tailText = actions.length
-      ? `\n最近:\n${actions.map((a) => `  第 ${a.turn} 回合 · ${a.text}`).join('\n')}`
+      ? `\n最近动作（实际打出/攻击，非建议）:\n${actions.map((a) => `  第 ${a.turn} 回合 · ${a.text}`).join('\n')}`
       : '';
     const meta = snapshot.ended ? '这局已结束。' : snapshot.isMyTurn ? '现在轮到我。' : '现在轮到对手。';
     const progressLine = snapshot.meta?.gameType && snapshot.meta.gameType !== 'UNKNOWN'
@@ -4405,7 +4408,7 @@ export const HEARTHSTONE_DESCRIBE = {
     { type: 'hearthstone.selfplay', description: { zh: '他在面板上按了「这局你来打」。收到后先用 pet_ask 问一句，他答应了才动手。', en: 'He pressed "you take this one" on the panel. Ask him in a bubble first; act only after he agrees.' }, trigger: 'flush' as const },
     { type: 'hearthstone.turn', description: { zh: '轮到本地玩家行动,附当前双方状态。', en: "It is the operator's turn, with both sides' state." }, trigger: 'debounce' as const, tags: ['snapshot'] as const },
     { type: 'hearthstone.alert', description: { zh: '关键节点:残血、被铺场、进入斩杀线、牌库见底之类。', en: 'A moment that matters: low health, being swarmed, lethal range, running out of cards.' }, trigger: 'flush' as const },
-    { type: 'hearthstone.game.end', description: { zh: '这局结束和结果。', en: 'The match ended, and how.' }, trigger: 'flush' as const },
+    { type: 'hearthstone.game.end', description: { zh: '这局结束和结果，附本局最近实际动作记录（出牌/攻击等），供复盘与播报核对。', en: 'The match ended and how, with the recorded actual plays and attacks for review.' }, trigger: 'flush' as const },
     // 面板上那个按钮推的就是这一条。它是**他主动问的**,不是自动播报,
     // 所以和 turn / alert 分开:她该用回答的口气,不是解说的口气。
     { type: 'hearthstone.ask', description: { zh: '他在扩展页上点了「看这回合」,附当前局面与机械建议。', en: 'The operator clicked "ask about this turn" on the panel, with the board and the mechanical advice.' }, trigger: 'flush' as const },

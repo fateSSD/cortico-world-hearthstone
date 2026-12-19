@@ -10,6 +10,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { PowerLogParser, parseEntityRef, renderSnapshot } from '../src/parser.ts';
 import { detectAlerts } from '../src/alerts.ts';
+import { REPLAY_LINES } from './fixture-2026-12-19.mjs';
 
 const TS = 'D 21:00:00.0000000 GameState.DebugPrintPower() - ';
 const l = (...parts) => parts.map((p) => TS + p);
@@ -852,4 +853,146 @@ test('RESET_GAME 复用实体 ID 时清空旧状态，不把无 CARDTYPE 的新�
 
   const oppMinions = p.snapshot().opponent.minions;
   assert.equal(oppMinions.some((m) => m.id === 113), false, '被复用的 ID=113 不得残留旧 MINION/TAUNT 标签成为幽灵随从');
+});
+
+/* ---------- 2026-12-19：ZONE=SECRET 不等于奥秘 ---------- */
+
+const secretEntity = (id, cardId, controller) => [
+  `FULL_ENTITY - Creating ID=${id} CardID=${cardId}`,
+  '    tag=CARDTYPE value=SPELL',
+  '    tag=ZONE value=SECRET',
+  `    tag=CONTROLLER value=${controller}`,
+];
+
+test('SECRET 区分场：只数真奥秘，光环单独收，仪式/咒符不算奥秘也不算光环', () => {
+  const p = fresh();
+  p.feed(OPENING);
+  p.feed(l(
+    ...secretEntity(70, 'EX1_295', 1), // 寒冰屏障：真奥秘
+    ...secretEntity(71, 'BE_146', 1),  // 誓缚光环
+    ...secretEntity(72, 'EDR_259e1', 1), // 乌索尔的光环（名字含「光环」）
+    ...secretEntity(73, 'BE_085', 1),  // 召唤仪式
+    ...secretEntity(74, 'CATA_528', 1), // 海洋咒符
+    // 名字只存在于日志里、卡表查不到的衍生光环
+    'FULL_ENTITY - Creating ID=75 CardID=',
+    '    tag=CARDTYPE value=SPELL',
+    '    tag=ZONE value=SECRET',
+    '    tag=CONTROLLER value=1',
+    'TAG_CHANGE Entity=[entityName=星界光环 id=75 zone=SECRET zonePos=0 cardId= player=1] tag=ZONE value=SECRET',
+  ));
+  const s = p.snapshot();
+  assert.equal(s.me.secrets, 1, '只有寒冰屏障是真奥秘');
+  assert.equal(s.me.auras.length, 3, '光环只收名字/卡表含「光环」的，仪式/咒符不算');
+  assert.deepEqual(
+    s.me.auras.map((a) => a.name).sort(),
+    ['乌索尔的光环', '星界光环', '誓缚光环'].sort(),
+  );
+});
+
+test('只有誓缚光环：snapshot.secrets 为 0，渲染文本不出现奥秘且标出光环（双方都正确）', () => {
+  const p = fresh();
+  p.feed(OPENING);
+  p.feed(l(
+    ...secretEntity(70, 'BE_146', 1),
+    ...secretEntity(71, 'BE_146', 2),
+  ));
+  const s = p.snapshot();
+  assert.equal(s.me.secrets, 0);
+  assert.equal(s.opponent.secrets, 0);
+  assert.equal(s.me.auras.length, 1);
+  assert.equal(s.opponent.auras.length, 1);
+  const text = renderSnapshot(s);
+  assert.doesNotMatch(text, /奥秘/, text);
+  assert.match(text, /我:[^\n]*光环 1 个/);
+  assert.match(text, /对手:[^\n]*光环 1 个/);
+});
+
+test('旧奥秘 note 不含「奥秘」、未知/衍生 SECRET 实体仍按奥秘计', () => {
+  const p = fresh();
+  p.feed(OPENING);
+  p.feed(l(
+    ...secretEntity(80, 'TRL_302', 1), // 暂避锋芒：卡表 note 是「直到你的下个回合 你的英雄免疫」
+    ...secretEntity(81, 'UNKNOWN_NEW_CARD', 1), // 卡表查不到，仍不能误漏
+  ));
+  const s = p.snapshot();
+  assert.equal(s.me.secrets, 2);
+  assert.equal(s.me.auras.length, 0);
+  assert.match(renderSnapshot(s), /我:[^\n]*奥秘 2 个/);
+});
+
+test('真实日志形态：召唤仪式/克苏恩仪式/海洋咒符/孵化咒符/誓缚光环进 SECRET 都不算奥秘', () => {
+  const p = fresh();
+  p.feed(OPENING);
+  // 92073/92537 的形态：SHOW_ENTITY 只给 CardID，缩进 tag=ZONE value=SECRET
+  const showSecret = (id, cardId, controller, player) => [
+    `SHOW_ENTITY - Updating Entity=[entityName=UNKNOWN ENTITY [cardType=INVALID] id=${id} zone=HAND zonePos=3 cardId= player=${player}] CardID=${cardId}`,
+    `    tag=CONTROLLER value=${controller}`,
+    '    tag=CARDTYPE value=SPELL',
+    '    tag=ZONE value=SECRET',
+    `    tag=ENTITY_ID value=${id}`,
+  ];
+  p.feed(l(
+    ...showSecret(15, 'BE_085', 2, 2), // 对手术士：召唤仪式
+    ...showSecret(30, 'BE_726', 2, 2), // 对手术士：克苏恩仪式
+    ...showSecret(31, 'CATA_528', 1, 1), // 海洋咒符
+    ...showSecret(32, 'BE_873', 1, 1), // 孵化咒符
+    // 147045-147054 的形态：誓缚光环 TAG_CHANGE 进 SECRET
+    'FULL_ENTITY - Creating ID=63 CardID=BE_146',
+    '    tag=CARDTYPE value=SPELL',
+    '    tag=ZONE value=HAND',
+    '    tag=CONTROLLER value=1',
+    'TAG_CHANGE Entity=[entityName=誓缚光环 id=63 zone=HAND zonePos=6 cardId=BE_146 player=1] tag=ZONE value=SECRET',
+  ));
+  const s = p.snapshot();
+  assert.equal(s.me.secrets, 0);
+  assert.equal(s.opponent.secrets, 0);
+  assert.equal(s.me.auras.length, 1);
+  assert.equal(s.me.auras[0].name, '誓缚光环');
+  const text = renderSnapshot(s);
+  assert.doesNotMatch(text, /奥秘/, text);
+  assert.match(text, /我:[^\n]*光环 1 个/);
+});
+
+/* ---------- 2026-12-19：同名不同实例 / 第 16 回合实际动作 / 认输 ---------- */
+
+test('实战回放：第 16 回合实际出托雷斯/飞龙机动/攻击，同名投身战争 id=49 仍在手', () => {
+  const p = new PowerLogParser(() => '2026-12-19T15:30:00.000Z');
+  p.setLocalPlayerId(2);
+  const delta = p.feed(REPLAY_LINES);
+  assert.equal(delta.gameEnded, true, '第 17 回合对手认输应标为结束');
+  const s = p.snapshot();
+  assert.ok(s);
+  assert.equal(s.ended, true);
+  assert.equal(s.result, 'won');
+  assert.equal(s.turn, 17);
+  assert.equal(s.me.health, 15);
+  assert.equal(s.opponent.health, 6);
+
+  const all = p.recent(60);
+  const turn16 = all.filter((a) => a.turn === 16 && a.who === 'me');
+  assert.deepEqual(
+    turn16.map((a) => `${a.kind}:${a.text}`),
+    ['play:打出 坚韧的托雷斯', 'play:打出 飞龙机动', 'attack:时序幼龙 攻击 钢铁魔像'],
+  );
+  assert.equal(turn16.some((a) => a.text.includes('投身战争')), false, '第 16 回合没打投身战争');
+
+  // id=64 是早先回合打出的同名实例；id=49 一直留手，从未被记为已出
+  const warPlays = all.filter((a) => a.kind === 'play' && a.text.includes('投身战争'));
+  assert.equal(warPlays.length, 1);
+  assert.equal(warPlays[0].entityId, 64);
+  assert.equal(warPlays[0].turn, 6);
+  assert.equal(all.some((a) => a.entityId === 49 && (a.kind === 'play' || a.kind === 'weapon')), false);
+  const handWar = s.me.handCards.find((c) => c.id === 49);
+  assert.ok(handWar, '未打出的 id=49 投身战争应仍在手牌里');
+  assert.equal(handWar.cardId, 'BE_142');
+  assert.equal(handWar.name, '投身战争');
+
+  // 结束时刻 parser.recent() 仍能取到收尾前的实际动作
+  const tail = p.recent(5);
+  assert.ok(tail.some((a) => a.turn === 16 && a.text === '时序幼龙 攻击 钢铁魔像'));
+
+  // 同局挂的两个光环进 SECRET，但不算奥秘
+  assert.equal(s.me.secrets, 0);
+  assert.deepEqual(s.me.auras.map((a) => a.name).sort(), ['加速光环', '时序光环'].sort());
+  assert.doesNotMatch(renderSnapshot(s), /我:[^\n]*奥秘/);
 });

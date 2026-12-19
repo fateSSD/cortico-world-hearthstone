@@ -580,8 +580,8 @@
     {
       "type": "hearthstone.game.end",
       "description": {
-        "zh": "这局结束和结果。",
-        "en": "The match ended, and how."
+        "zh": "这局结束和结果，附本局最近实际动作记录（出牌/攻击等），供复盘与播报核对。",
+        "en": "The match ended and how, with the recorded actual plays and attacks for review."
       },
       "trigger": "flush"
     },

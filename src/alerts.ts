@@ -466,8 +466,66 @@ export function startText(now: GameSnapshot, extra?: string): string {
   return `对局开始:我是 ${me.heroClass || '未知职业'},对手是 ${foe.heroClass || '未知职业'},${first}${tail}。`;
 }
 
-/** 结束时那句事实。 */
-export function endText(now: GameSnapshot, extra?: string): string {
+const actionWhoText = (who: ActionRecord['who']): string =>
+  who === 'me' ? '我方' : who === 'opponent' ? '对手' : '某方';
+
+/**
+ * 挑出 `hearthstone.game.end` 要附带的实际动作。
+ *
+ * 默认取最后 10 条；无论最后一次我方出牌/攻击在不在尾段里，都把它所在回合的我方
+ * 出牌/攻击/技能动作补进来（最多 4 条）—— 复盘最常被问的是「我最后到底打了什么」，
+ * 不能因为对手收尾动作多就被截掉。
+ *
+ * 2026-12-19 实测：陪打建议「满 9 费砸 投身战争」，实际玩家第 16 回合出的是
+ * `坚韧的托雷斯` + `飞龙机动` + `时序幼龙 攻击 钢铁魔像`，随后对手认输；
+ * game.end 只有「赢了」没有实际动作，月记和播报就把建议里的 `投身战争` 写成了胜因。
+ */
+export function pickEndActions(actions: readonly ActionRecord[], tailSize = 10): ActionRecord[] {
+  if (!actions.length) return [];
+  const picked = new Set<number>();
+  const start = Math.max(0, actions.length - Math.max(1, tailSize));
+  for (let i = start; i < actions.length; i += 1) picked.add(i);
+
+  const isMePlayOrAttack = (a: ActionRecord): boolean =>
+    a.who === 'me' && (a.kind === 'play' || a.kind === 'attack' || a.kind === 'weapon' || a.kind === 'hero-power');
+  let lastMe = -1;
+  for (let i = actions.length - 1; i >= 0; i -= 1) {
+    if (isMePlayOrAttack(actions[i])) { lastMe = i; break; }
+  }
+  if (lastMe >= 0) {
+    const turn = actions[lastMe].turn;
+    let added = 0;
+    for (let i = lastMe; i >= 0 && added < 4; i -= 1) {
+      const a = actions[i];
+      if (a.turn !== turn) break;
+      if (isMePlayOrAttack(a)) {
+        picked.add(i);
+        added += 1;
+      }
+    }
+  }
+  return [...picked].sort((a, b) => a - b).map((i) => actions[i]);
+}
+
+/**
+ * 把实际动作记录写成事件正文里的一段。
+ * 归属（我方/对手）必须写出来：同名多张、双方同回合动作混在一起时，只有回合号会读反。
+ */
+export function endActionsText(actions: readonly ActionRecord[]): string {
+  const picked = pickEndActions(actions);
+  if (!picked.length) {
+    return '实际动作记录（只认这些，别把之前的建议当已出牌）: 本局没有记录到实际出牌或攻击。';
+  }
+  const body = picked.map((a) => `第 ${a.turn} 回合 · ${actionWhoText(a.who)} ${a.text}`).join('；');
+  return `实际动作记录（只认这些，别把之前的建议当已出牌）: ${body}。`;
+}
+
+const END_ACTION_HINT =
+  '写复盘/月记/播报只认上面的实际动作记录，别把之前的建议当成已出牌；'
+  + '同名多张按实体实例区分；对手认输就只说结果，没有动作依据不要编关键牌或胜因。';
+
+/** 结束时那句事实。传入 actions 时附带本局最近的实际动作与防误归因约束。 */
+export function endText(now: GameSnapshot, extra?: string, actions?: readonly ActionRecord[]): string {
   const me = now.me;
   const foe = now.opponent;
   const label = now.result === 'won' ? '赢了' : now.result === 'lost' ? '输了' : now.result === 'tied' ? '平局' : '结束';
@@ -475,7 +533,9 @@ export function endText(now: GameSnapshot, extra?: string): string {
   const meWalked = now.result === 'lost' && combined(me) > 0;
   const note = foeWalked ? '(他没打完就退了)' : meWalked ? '(我认输了)' : '';
   const tail = extra ? ` · ${extra}` : '';
-  return `这局${label}:第 ${now.turn} 回合,我 ${combined(me)} 血 / 对手 ${combined(foe)} 血${note}${tail}。`;
+  const head = `这局${label}:第 ${now.turn} 回合,我 ${combined(me)} 血 / 对手 ${combined(foe)} 血${note}${tail}。`;
+  if (!actions) return head;
+  return `${head}\n${endActionsText(actions)}\n${END_ACTION_HINT}`;
 }
 
 /**

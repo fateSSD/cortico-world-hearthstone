@@ -268,3 +268,67 @@ test('P2-⑨ renderTrackerForPrompt 常驻提示词保持紧凑，不展开整�
   assert.match(promptText, /直伤 2 张\(12伤\)/);
   assert.match(promptText, /hearthstone_tracker/);
 });
+
+test('对手记牌：召唤仪式/克苏恩仪式/咒符/光环不算未触发奥秘，真奥秘仍记录且触发后进已触发', () => {
+  const TS = 'D 15:06:00.0000000 GameState.DebugPrintPower() - ';
+  const l = (...parts) => parts.map((x) => TS + x);
+  const showSecret = (id, cardId, controller, player) => [
+    `SHOW_ENTITY - Updating Entity=[entityName=UNKNOWN ENTITY [cardType=INVALID] id=${id} zone=HAND zonePos=3 cardId= player=${player}] CardID=${cardId}`,
+    `    tag=CONTROLLER value=${controller}`,
+    '    tag=CARDTYPE value=SPELL',
+    '    tag=ZONE value=SECRET',
+    `    tag=ENTITY_ID value=${id}`,
+  ];
+  const p = new PowerLogParser(() => '2026-12-19T15:06:00.000Z');
+  p.setLocalPlayerId(1);
+  p.feed(l(
+    'CREATE_GAME',
+    '    GameEntity EntityID=1',
+    '        tag=TURN value=12',
+    '        tag=CURRENT_PLAYER value=1',
+    '    Player EntityID=2 PlayerID=1',
+    '        tag=HERO_ENTITY value=4',
+    '    Player EntityID=3 PlayerID=2',
+    '        tag=HERO_ENTITY value=5',
+    'FULL_ENTITY - Creating ID=4 CardID=HERO_08',
+    '    tag=CARDTYPE value=HERO',
+    '    tag=HEALTH value=30',
+    '    tag=ZONE value=PLAY',
+    '    tag=CONTROLLER value=1',
+    'FULL_ENTITY - Creating ID=5 CardID=HERO_07',
+    '    tag=CARDTYPE value=HERO',
+    '    tag=HEALTH value=30',
+    '    tag=ZONE value=PLAY',
+    '    tag=CONTROLLER value=2',
+    ...showSecret(15, 'BE_085', 2, 2), // 召唤仪式
+    ...showSecret(30, 'BE_726', 2, 2), // 克苏恩仪式
+    ...showSecret(31, 'CATA_528', 2, 2), // 海洋咒符
+    ...showSecret(32, 'BE_146', 2, 2), // 誓缚光环
+    ...showSecret(40, 'EX1_287', 2, 2), // 法术反制：真奥秘
+  ));
+
+  const raw = p.trackerData();
+  assert.ok(raw);
+  assert.equal(raw.opponent.secrets.length, 1, '只有法术反制算未触发奥秘');
+  assert.equal(raw.opponent.secrets[0].cardId, 'EX1_287');
+  const built = buildTrackerSnapshot(raw);
+  assert.equal(built.opponent.secrets.length, 1);
+  assert.equal(built.opponent.revealedSecrets.length, 0);
+  const modelText = renderTrackerForModel(built);
+  assert.match(modelText, /未触发奥秘：1 个/);
+  assert.doesNotMatch(modelText, /召唤仪式|克苏恩仪式|海洋咒符|誓缚光环/);
+
+  // 真奥秘触发进墓地 → 进已揭示列表；仪式同时进墓地也不能混进去
+  p.feed(l(
+    'TAG_CHANGE Entity=[entityName=法术反制 id=40 zone=SECRET zonePos=0 cardId=EX1_287 player=2] tag=ZONE value=GRAVEYARD',
+    'TAG_CHANGE Entity=[entityName=克苏恩仪式 id=30 zone=SECRET zonePos=0 cardId=BE_726 player=2] tag=ZONE value=GRAVEYARD',
+  ));
+  const after = p.trackerData();
+  assert.ok(after);
+  assert.equal(after.opponent.secrets.length, 0);
+  assert.deepEqual(after.opponent.revealedSecrets.map((x) => x.cardId), ['EX1_287']);
+  const afterBuilt = buildTrackerSnapshot(after);
+  assert.deepEqual(afterBuilt.opponent.revealedSecrets.map((x) => x.name), ['法术反制']);
+  assert.match(renderTrackerForModel(afterBuilt), /已触发奥秘：法术反制×1/);
+  assert.doesNotMatch(renderTrackerForModel(afterBuilt), /克苏恩仪式/);
+});

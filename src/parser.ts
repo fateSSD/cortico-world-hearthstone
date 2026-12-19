@@ -389,12 +389,14 @@ export interface SideState {
    */
   coinMana: number;
   deckCount: number;
+  /** 真奥秘数量。光环/仪式/咒符也躺在 `ZONE=SECRET`，按 `isSecretEntity` 排除，不算奥秘。 */
   secrets: number;
   /**
    * 头上挂着的**光环**(圣骑士本版本的「持续 N 回合」法术)。
    *
    * 光环在日志里不进 PLAY 区,而是 `tag=ZONE value=SECRET` —— 跟奥秘同一个区。
-   * 所以 `secrets` 那个数里混着真奥秘和光环两种东西,只看数量分不出来。
+   * 以前 `secrets` 里混着真奥秘和光环两种东西;现在按 `isSecretEntity` 分开,
+   * 只有名字带「光环」的进这里,仪式/咒符两边都不进。
    *
    * 为什么要单独挑出来:有的战吼写着「战吼需你控制着光环」(时间流具象),
    * 判这条前提只有这一个依据。2026-11-19 实测:8 费手上两张时间流具象(各 3 伤),
@@ -567,6 +569,31 @@ const tag = (e: EntityState | undefined, name: string): string | undefined => e?
 const tagNum = (e: EntityState | undefined, name: string, fallback = 0): number => num(tag(e, name), fallback);
 
 const tagOn = (e: EntityState | undefined, name: string): boolean => tag(e, name) === '1';
+
+/**
+ * `ZONE=SECRET` 里的实体到底是不是真奥秘 —— **这是日志区域语义的修正**。
+ *
+ * 炉石把真奥秘、光环(持续 N 回合)、仪式、咒符全塞进 `ZONE=SECRET` 区,只看区域会把
+ * 它们全算成奥秘。2026-12-19 实测:我方 `誓缚光环`(BE_146)进 SECRET 被报成「奥秘 1 个」,
+ * 对手术士的 `召唤仪式`(BE_085) + `克苏恩仪式`(BE_726)被报成「奥秘 2 个」,还据此建议
+ * 「先拿小虫子去试他那两个奥秘」;同会话 `海洋咒符`(CATA_528)、`孵化咒符`(BE_873)、
+ * `乌索尔的光环`(EDR_259e1)也都在这个区。
+ *
+ * 卡表(cards.json, 14316 张)统计:135 张摘要以「奥秘」开头的牌全是法术,且没有任何一张
+ * 名字/摘要命中 光环/仪式/咒符;但旧奥秘(如 TRL_302 暂避锋芒)摘要没写奥秘,未知/衍生卡
+ * 也查不到摘要。所以不能只认「奥秘」开头,改用排除法:名字或卡表摘要命中 光环/仪式/咒符
+ * 的就不是奥秘,其余 SECRET 区实体仍按奥秘处理(未知卡也不会被误漏)。
+ * 光环由 buildSide 按名字单独收进 `auras`;仪式/咒符既不进 `secrets` 也不进 `auras`。
+ */
+const NOT_SECRET_RE = /(?:光环|仪式|咒符)/;
+function isSecretEntity(e: EntityState): boolean {
+  const loggedName = e.name || '';
+  const catalogName = cardName(e.cardId) || '';
+  const note = cardNote(e.cardId) || '';
+  return !NOT_SECRET_RE.test(loggedName)
+    && !NOT_SECRET_RE.test(catalogName)
+    && !NOT_SECRET_RE.test(note);
+}
 
 /**
  * 这张牌是不是「加水晶」的硬币。
@@ -1754,11 +1781,14 @@ export class PowerLogParser {
       }
       if (zone === 'DECK') { deckCount += 1; continue; }
       if (zone === 'SECRET') {
-        secrets += 1;
-        // 光环和奥秘同一个区:名字里带「光环」的挑出来单独记。
+        // 光环和奥秘同一个区:名字里带「光环」的挑出来单独记,不算奥秘;
+        // 仪式/咒符也在这个区,按 isSecretEntity 排除,既不算奥秘也不算光环。
         // 名字取不到时退回卡表(起手摸到的实体常常只有 cardId)。
-        const name = e.name || cardName(e.cardId ?? '') || '';
-        if (/光环/.test(name)) auras.push({ cardId: e.cardId ?? '', name });
+        const loggedName = e.name || '';
+        const catalogName = cardName(e.cardId ?? '') || '';
+        if (/光环/.test(loggedName) || /光环/.test(catalogName)) {
+          auras.push({ cardId: e.cardId ?? '', name: /光环/.test(loggedName) ? loggedName : catalogName });
+        } else if (isSecretEntity(e)) secrets += 1;
         continue;
       }
       if (zone !== 'PLAY') continue;
@@ -1969,8 +1999,9 @@ export class PowerLogParser {
       }
 
       if (zone === 'SECRET') {
-        const sName = e.name || cardName(e.cardId ?? '') || '';
-        if (!/光环/.test(sName)) {
+        // 与 snapshot 用同一判据：仪式/咒符/光环都不算对手未触发奥秘。
+        if (isSecretEntity(e)) {
+          const sName = e.name || cardName(e.cardId ?? '') || '';
           foeSecrets.push({
             entityId: e.id,
             enteredTurn: e.enteredSecretTurn ?? 0,
@@ -1979,8 +2010,8 @@ export class PowerLogParser {
           });
         }
       } else if (e.enteredSecretTurn !== undefined && e.cardId) {
-        const sName = e.name || cardName(e.cardId) || '';
-        if (!/光环/.test(sName)) foeRevealedSecrets.push(toCardEvent(e, e.graveyardTurn ?? e.enteredSecretTurn));
+        // 真奥秘触发后进墓地才记已揭示；仪式/咒符同样排除。
+        if (isSecretEntity(e)) foeRevealedSecrets.push(toCardEvent(e, e.graveyardTurn ?? e.enteredSecretTurn));
       }
 
       if (e.cardId && e.everPlayed) {
@@ -2089,7 +2120,7 @@ export function renderSnapshot(s: GameSnapshot): string {
       }).join('、')
       : '空场';
     const who = x.heroClass ? `${x.heroClass}${x.heroName ? `·${x.heroName}` : ''}` : '职业未知';
-    return `${title}:${who},${hp},${x.mana}/${x.manaMax} 水晶,手牌 ${x.handCount} 张,牌库 ${x.deckCount} 张${x.secrets ? `,奥秘 ${x.secrets} 个` : ''}${x.fatigue ? `,疲劳 ${x.fatigue}` : ''}${weapon}\n  场面:${board}`;
+    return `${title}:${who},${hp},${x.mana}/${x.manaMax} 水晶,手牌 ${x.handCount} 张,牌库 ${x.deckCount} 张${x.secrets ? `,奥秘 ${x.secrets} 个` : ''}${x.auras?.length ? `,光环 ${x.auras.length} 个` : ''}${x.fatigue ? `,疲劳 ${x.fatigue}` : ''}${weapon}\n  场面:${board}`;
   };
   const lines = [
     side(s.me, '我'),
