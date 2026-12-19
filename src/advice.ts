@@ -2584,7 +2584,7 @@ function applyAdviceLearning(
         if (faceLegal) {
           leads.push(`按你的习惯（${line}）：这回合对面没有嘲讽挡脸，${faceAtk} 点可攻击力直接打脸${useSt ? `；${st}` : ''}。`);
         } else {
-          leads.push(`偏好是${line}，但对面有嘲讽挡脸，打不到脸；仍按合法解场/过墙走。`);
+          leads.push(`偏好是${line}，但${oppHasTaunt ? '对面有嘲讽挡脸，打不到脸' : '这回合没有可用攻击力（随从/英雄都动不了），无法主动打脸'}；仍按合法解场/过墙走。`);
         }
       }
     } else if (q.choice === 'clear') {
@@ -2679,9 +2679,13 @@ export function briefAdvice(snapshot: GameSnapshot, opts: AdviceOptions = {}): B
         kind = 'trade';
         pick = undefined;
       } else if (base.kind === 'trade') {
-        text = base.text + '（偏好是' + line + '，但对面有嘲讽挡脸；这回合仍先按可行解场/过墙走。）';
+        text = base.text + '（偏好是' + line + '，但' + (oppHasTaunt
+          ? '对面有嘲讽挡脸；这回合仍先按可行解场/过墙走。'
+          : '这回合没有可用攻击力（随从/英雄都动不了），无法主动打脸；仍先按可行解场/过墙走。') + '）';
       } else {
-        text = base.text + '（偏好是' + line + '，但对面有嘲讽挡脸，打不到脸；仍按合法方案。）';
+        text = base.text + '（偏好是' + line + '，但' + (oppHasTaunt
+          ? '对面有嘲讽挡脸，打不到脸；仍按合法方案。'
+          : '这回合没有可用攻击力（随从/英雄都动不了），无法主动打脸；仍按合法方案。') + '）';
       }
     } else if (q.choice === 'clear') {
       const line = learningPrefLine('trade_face', q);

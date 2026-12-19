@@ -685,6 +685,7 @@ export const isCoinCard = (cardId: string): boolean => /COIN|GAME_005/i.test(car
  */
 function labelOf(e: EntityState | undefined, id?: number): string {
   if (!e) return '未知目标';
+  // 仅用于日志/归档文本展示；学习事实另经 record/toFactActions 白名单化，不回填这些 raw 名
   if (e.name) return e.name;
   const fromTable = cardName(e.cardId ?? '');
   if (fromTable) return fromTable;
@@ -1608,7 +1609,7 @@ export class PowerLogParser {
     if (cid <= 0) return undefined;
     const c = this.entities.get(cid);
     if (!c) return undefined;
-    return c.name || cardName(c.cardId ?? '') || undefined;
+    return cardName(c.cardId ?? '') || undefined;
   }
 
   private record(
@@ -1622,8 +1623,13 @@ export class PowerLogParser {
     const localId = this.localPlayerId();
     const ent = this.entities.get(entityId);
     const created = extra?.created ?? (ent ? (this.isEntityCreated(ent) || isCoinCard(ent.cardId)) : false);
-    const creatorName = extra?.creatorName ?? (ent ? this.entityCreatorName(ent) : undefined);
-    const cardNameVal = extra?.cardName ?? (ent ? (ent.name || cardName(ent.cardId) || undefined) : undefined);
+    const { cardName: _rawCardName, targetName: _rawTargetName, creatorName: _rawCreatorName, ...safeExtra } = extra ?? {};
+    const creatorName = ent ? this.entityCreatorName(ent) : (extra?.creatorName ? cardName(extra.creatorName) || undefined : undefined);
+    const cardIdVal = extra?.cardId ?? ent?.cardId;
+    const cardNameVal = cardIdVal ? (cardName(cardIdVal) || undefined) : undefined;
+    const targetCardIdVal = extra?.targetCardId;
+    const targetKindVal = extra?.targetKind;
+    const targetNameVal = targetKindVal === 'hero' || !targetCardIdVal || /^HERO_/i.test(targetCardIdVal) ? undefined : (cardName(targetCardIdVal) || undefined);
     this.seq += 1;
     const record: ActionRecord = {
       seq: this.seq,
@@ -1635,8 +1641,11 @@ export class PowerLogParser {
       entityId,
       logTime: this.lastLogTime || undefined,
       observedAt: this.now(),
-      ...extra,
+      ...safeExtra,
+      ...(cardIdVal ? { cardId: cardIdVal } : {}),
       ...(cardNameVal ? { cardName: cardNameVal } : {}),
+      ...(targetKindVal ? { targetKind: targetKindVal } : {}),
+      ...(targetNameVal ? { targetName: targetNameVal } : {}),
       ...(created ? { created: true } : {}),
       ...(creatorName ? { creatorName } : {}),
     };
@@ -1675,7 +1684,7 @@ export class PowerLogParser {
         if (!e.cardId) continue;
         // 硬币是后手补偿，不是可留换的起手牌
         if (isCoinCard(e.cardId)) continue;
-        cards.push({ entityId: e.id, cardId: e.cardId, name: e.name || cardName(e.cardId), cost: tagNum(e, 'COST', 0) });
+        cards.push({ entityId: e.id, cardId: e.cardId, name: cardName(e.cardId), cost: tagNum(e, 'COST', 0) });
       }
       if (cards.length < 2) return;
       this.mulliganOpening = cards;
@@ -1704,16 +1713,9 @@ export class PowerLogParser {
    * 绝不依赖可选的起手捕获数量/列表或墙钟 now：同一局实时分批与重启补历史必须得到同一 gameId。
    */
   identitySeed(): string {
-    const s = this.snapshot();
-    const heroes = s ? [s.me.heroCardId, s.opponent.heroCardId].filter(Boolean).sort().join('/') : '';
-    return [
-      this.createLogTs,
-      this.gameMeta.gameType,
-      this.gameMeta.formatType,
-      String(this.gameMeta.scenarioId ?? 0),
-      heroes,
-      this.firstPlayerId ?? 0,
-    ].join('|');
+    // 只用 CREATE_GAME 当刻就已确定的日志时间戳：之后才到的模式/英雄/先手/起手一律不参与，
+    // 局中任意时刻 clear/重启/补报才能得到同一 gameId。
+    return this.createLogTs || 'unknown';
   }
 
   /** 全量动作（供学习事实构建；不受 historySize 截断，按局保留上限 2000 条）。 */
@@ -1744,12 +1746,12 @@ export class PowerLogParser {
         const cn = this.entityCreatorName(e);
         if (cn) a.creatorName = cn;
       }
-      if (!a.text.includes('未知的牌')) continue;
-      const name = e.name || cardName(e.cardId ?? '');
-      if (!name) continue;
-      a.text = a.text.replace('未知的牌', name);
+      const canonical = cardName(e.cardId ?? '');
+      const displayName = e.name || canonical;
       if (e.cardId && !a.cardId) a.cardId = e.cardId;
-      if (!a.cardName) a.cardName = name;
+      if (canonical && !a.cardName) a.cardName = canonical;
+      if (!a.text.includes('未知的牌') || !displayName) continue;
+      a.text = a.text.replace('未知的牌', displayName);
     }
   }
 
@@ -2372,11 +2374,11 @@ export function visibleStateFromSnapshot(s: GameSnapshot): DecisionState {
   const minionView = (m: MinionView): VisibleMinionState => ({
     id: m.id,
     cardId: m.cardId,
-    name: m.name || cardName(m.cardId) || '',
+    name: m.cardId ? cardName(m.cardId) : '',
     atk: m.atk,
     health: m.health,
     ...(m.taunt ? { taunt: true } : {}),
-    ...(m.canAttack ? { canAttack: true } : {}),
+    canAttack: m.canAttack !== false,
     ...(m.stealth ? { stealth: true } : {}),
   });
   return {
@@ -2391,10 +2393,10 @@ export function visibleStateFromSnapshot(s: GameSnapshot): DecisionState {
     oppArmor: s.opponent.armor,
     myHeroAttack: Math.max(s.me.heroAttack, s.me.weapon?.atk ?? 0),
     myHeroCanAttack: Math.max(s.me.heroAttack, s.me.weapon?.atk ?? 0) > 0,
-    myHand: (s.me.handCards ?? []).map((c) => ({
+    myHand: (s.me.handCards ?? []).filter((c) => c && typeof c === 'object').map((c) => ({
       id: c.id,
       cardId: c.cardId,
-      name: c.name || cardName(c.cardId) || '',
+      name: c.cardId ? cardName(c.cardId) : '',
       cost: c.cost,
       ...(c.created ? { created: true } : {}),
     })),

@@ -59,6 +59,7 @@ import {
   addHisLine, hisHabitNote, hisStyleForPrompt, hisStylePath, readHisStyle, summarize, writeHisStyle,
 } from './his-style.ts';
 import { hearthstoneText } from './i18n.ts';
+import { cardName } from './effects.ts';
 import type { HearthstoneText } from './i18n.ts';
 import {
   LearningStore, computeGameId, correlateSuggestions, formatReview as formatLearningReviewText, isTrustedSpokenSay, normalizeLearningSettings, shortHash,
@@ -1066,7 +1067,8 @@ export class HearthstoneWorld implements World {
       profileKey: 'local-user',
       mode: this.learningModeOf(snapshot),
       deckFingerprint: this.learningDeckFingerprint(snapshot),
-      oppClass: snapshot?.opponent.heroClass || 'unknown',
+      myClass: snapshot?.me?.heroClass || 'unknown',
+      oppClass: snapshot?.opponent?.heroClass || 'unknown',
       versionKey: this.learningVersionKey(),
     };
   }
@@ -1096,7 +1098,7 @@ export class HearthstoneWorld implements World {
         .map((c) => ({
           entityId: c.id,
           cardId: c.cardId,
-          name: c.name || '',
+          name: cardName(c.cardId) || '',
           cost: c.cost,
           kept: null,
           core: this.cardInKeepList(c.cardId, c.name || '', keep),
@@ -1153,6 +1155,11 @@ export class HearthstoneWorld implements World {
     } else if (!resultKnown) {
       eligible = false;
       excludedReason = 'unknown_result';
+    } else if ((this.cfg.localPlayerId !== '1' && this.cfg.localPlayerId !== '2')
+      && this.parser.diagnostics().localDetectedBy === 'default') {
+      // 自动身份仍停在 default（既没显式配置，也没按手牌确认本地玩家）：本局不可用于学习
+      eligible = false;
+      excludedReason = 'identity_unresolved';
     }
     const keep = parseKeepCards(this.cfg.keepCards);
     const mf = this.parser.mulliganFacts();
@@ -1239,12 +1246,12 @@ export class HearthstoneWorld implements World {
     return null;
   }
 
-  private storeLearningEvents(window: { fromMs: number; toMs: number; fromTs: string; toTs: string } | null): { delivered: DeliveredEventLike[]; says: SayEventLike[]; runs: string[] } {
+  private storeLearningEvents(window: { fromMs: number; toMs: number; fromTs: string; toTs: string } | null): { delivered: DeliveredEventLike[]; says: SayEventLike[] } {
     const delivered: DeliveredEventLike[] = [];
     const says: SayEventLike[] = [];
     const runs = new Set<string>();
     const store = this.host?.store;
-    if (!store || typeof store.range !== 'function') return { delivered, says, runs: [] };
+    if (!store || typeof store.range !== 'function') return { delivered, says };
     const inWindow = (ts?: string): boolean => {
       if (!window) return true;
       if (!ts) return false;
@@ -1260,8 +1267,14 @@ export class HearthstoneWorld implements World {
         if (ev.source !== 'hearthstone') continue;
         if (ev.type !== 'hearthstone.turn' && ev.type !== 'hearthstone.mulligan' && ev.type !== 'hearthstone.ask' && ev.type !== 'hearthstone.alert') continue;
         if (!inWindow(ev.ts)) continue;
-        if (ev.run) runs.add(ev.run);
         const meta = ev.meta as Record<string, unknown> | undefined;
+        if (ev.type === 'hearthstone.turn') {
+          // turn 事件必须是本实例发出的（校验 meta.hearthstoneTurnInstance）；不匹配/缺失直接跳过，不授权 run
+          if (meta?.hearthstoneTurnInstance !== this.turnInstanceId) continue;
+        } else if (ev.run && !this.learningRuns.has(ev.run)) {
+          // 其它 hs 事件若带 run 且不是本实例已知 run，同样拒绝
+          continue;
+        }
         if (meta?.learningDiscarded === true) continue;
         const deliveredFlag = (ev as EventEnvelope & { delivered?: boolean }).delivered;
         if (ev.contextDelivery === 'archive-only' && deliveredFlag !== true) continue;
@@ -1305,7 +1318,8 @@ export class HearthstoneWorld implements World {
     } catch (error) {
       this.log?.warn(`读取事件库做学习对照失败（已忽略）：${(error as Error).message}`);
     }
-    return { delivered, says, runs: [...runs] };
+    void runs;
+    return { delivered, says };
   }
 
   private recordLearningGame(snapshot: GameSnapshot, initial: boolean): void {
@@ -1314,8 +1328,19 @@ export class HearthstoneWorld implements World {
     this.learningClearedDuringGame = false;
     const liveDelivered = this.learningDeliveredEvents;
     this.learningDeliveredEvents = [];
-    if (!this.learningEnabledNow() || this.learningPausedDuringGame) return;
+    const gameId = this.currentLearningGameId();
     if (clearedDuringGame) return;
+    if (!this.learningEnabledNow() || this.learningPausedDuringGame) {
+      // 暂停局（含暂停中打完再恢复/重启）写持久跳过屏障，零事实；屏障只含哈希 gameId
+      if (gameId) this.learning.skipGame(gameId);
+      this.learningRuns.clear();
+      return;
+    }
+    // 之前暂停过并已写屏障的同一局（重启 initial 或非 initial 补报）一律零事实
+    if (gameId && this.learning.isSkippedGame(gameId)) {
+      this.learningRuns.clear();
+      return;
+    }
     const { fact, result } = this.buildLearningFact(snapshot, initial);
     let outcome;
     try {
@@ -1328,7 +1353,8 @@ export class HearthstoneWorld implements World {
     try {
       const window = this.learningStoreWindow(fact);
       const fromStore = this.storeLearningEvents(window);
-      const runs = new Set<string>([...this.learningRuns, ...fromStore.runs]);
+      // runs 白名单只来自本实例自己的 pushEvent/onEventsSettled（liveDelivered 已含 note 记录的 run）
+      const runs = new Set<string>(this.learningRuns);
       for (const e of liveDelivered) if (e.run) runs.add(e.run);
       this.learningRuns = new Set<string>();
       const mergeKey = (e: DeliveredEventLike): string => `${e.type}|${e.senderKey ?? ''}|${e.cursor ?? e.ts ?? ''}`;

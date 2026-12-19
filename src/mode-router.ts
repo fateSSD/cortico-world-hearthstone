@@ -350,7 +350,8 @@ export class ModeRouter {
         } else if (this.detectingTarget === 'constructed') {
           const d = this.constructed.feed([line]);
           const snap = this.constructed.snapshot();
-          if (snap && snap.turn > 0 && d.turnChanged) {
+          const fpReady = Boolean(this.constructed.getMatchFingerprint());
+          if (snap && snap.turn > 0 && fpReady && d.turnChanged) {
             this.finishReconnectRecovery('constructed', routerEvents, bgEvents, d);
             if (this.context.recovery.syncStatus !== 'FULL') recoveredMode = 'constructed';
           }
@@ -405,9 +406,12 @@ export class ModeRouter {
       if (this.detectingTarget === 'battlegrounds' && (this.bg.getTurn() > 0 || this.bg.snapshot().hero !== null)) {
         this.finishReconnectRecovery('battlegrounds', routerEvents, bgEvents);
         if (this.context.recovery.syncStatus !== 'FULL') recoveredMode = 'battlegrounds';
-      } else if (this.detectingTarget === 'constructed' && this.constructed.snapshot()) {
-        this.finishReconnectRecovery('constructed', routerEvents, bgEvents);
-        if (this.context.recovery.syncStatus !== 'FULL') recoveredMode = 'constructed';
+      } else if (this.detectingTarget === 'constructed') {
+        const snap = this.constructed.snapshot();
+        if (snap && snap.turn > 0 && this.constructed.getMatchFingerprint()) {
+          this.finishReconnectRecovery('constructed', routerEvents, bgEvents);
+          if (this.context.recovery.syncStatus !== 'FULL') recoveredMode = 'constructed';
+        }
       }
     }
 
@@ -636,7 +640,9 @@ export class ModeRouter {
         this.constructed.reset();
         const d = this.constructed.feed(buffered);
         onConstructedDelta(d);
-        if (this.constructed.snapshot()) {
+        const snap = this.constructed.snapshot();
+        // 仅 turn0/无指纹的快照不能判新局或重连：保持 RECOVERING，继续吃后续真实日志到可信回合/指纹
+        if (snap && snap.turn > 0 && this.constructed.getMatchFingerprint()) {
           this.finishReconnectRecovery('constructed', routerEvents, bgEvents, d);
           return this.context.recovery.syncStatus !== 'FULL' ? 'constructed' : null;
         }
@@ -672,6 +678,11 @@ export class ModeRouter {
     bgEvents?: BgEngineEvent[],
     _constructedDelta?: FeedDelta,
   ): void {
+    if (mode === 'constructed') {
+      const readySnap = this.constructed.snapshot();
+      // 回合 0 / 无英雄指纹时绝不能提前判新局或重连，保留 preserved 与 pending 继续等待真实回合
+      if (!readySnap || readySnap.turn <= 0 || !this.constructed.getMatchFingerprint()) return;
+    }
     const now = this.nowMs();
     const recKind = this.pendingReconnectMode ?? 'in_process';
     this.pendingReconnectMode = null;

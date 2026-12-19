@@ -12,10 +12,11 @@
  * 本模块只做纯函数分类/聚合与一个独立本地原子存储 `join(dataDir, 'hearthstone-learning')/learning.json`。
  * 学习关闭、坏档、写失败都不得影响普通陪打。
  */
-import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { cardName, cardNote } from './effects.ts';
+import { lookupConstructedCard, searchCardCatalog } from './card-catalog.ts';
 import type {
   ActionRecord, ActionSourceKind, DecisionState, GameSnapshot, VisibleHandCardState, VisibleMinionState,
 } from './parser.ts';
@@ -162,6 +163,7 @@ export interface AdvicePlan {
   targetName?: string;
   targetEntityId?: number;
   targetCardId?: string;
+  targetAmbiguous?: boolean;
 }
 
 export interface AdviceComparison {
@@ -215,6 +217,7 @@ export interface ScopeContext {
   profileKey: string;
   mode: string;
   deckFingerprint: string;
+  myClass?: string;
   oppClass: string;
   versionKey: string;
 }
@@ -225,6 +228,7 @@ export function scopeContextFromFact(fact: StoredFact): ScopeContext {
     profileKey: normalizeDimension(fact.profileKey || 'unknown'),
     mode: normalizeDimension(fact.mode),
     deckFingerprint: normalizeDimension(fact.deckFingerprint),
+    myClass: normalizeDimension(fact.myClass),
     oppClass: normalizeDimension(fact.oppClass),
     versionKey: normalizeDimension(fact.versionKey),
   };
@@ -235,6 +239,7 @@ export function scopeKeyOf(scope: ScopeContext): string {
     `user=${normalizeDimension(scope.profileKey)}`,
     `mode=${normalizeDimension(scope.mode)}`,
     `deck=${normalizeDimension(scope.deckFingerprint)}`,
+    `my=${normalizeDimension(scope.myClass ?? 'unknown')}`,
     `opp=${normalizeDimension(scope.oppClass)}`,
     `ver=${normalizeDimension(scope.versionKey)}`,
   ].join('|');
@@ -247,6 +252,7 @@ export interface LearningData {
   clearedIds: string[];
   /** 滚动淘汰/已见墓碑：被第 201 局淘汰的旧局 id，补报/回放不重新入库。 */
   retiredIds: string[];
+  skippedIds: string[];
   excluded: string[];
   facts: StoredFact[];
   results: StoredResult[];
@@ -262,12 +268,40 @@ export function emptyLearningData(): LearningData {
     clearedAt: null,
     clearedIds: [],
     retiredIds: [],
+    skippedIds: [],
     excluded: [],
     facts: [],
     results: [],
     suggestions: [],
     ruleErrors: [],
   };
+}
+
+/* ---------- 可信名称白名单 ---------- */
+
+/** 只返回本地卡表可核实的规范卡名；未知 cardId/原始 entity.name/BattleTag 一律不返回。 */
+export function trustedCardName(cardId?: string | null): string | undefined {
+  if (!cardId) return undefined;
+  const n = cardName(cardId);
+  return n || undefined;
+}
+
+const cardTokenCache = new Map<string, { cardId: string; name: string } | null>();
+export function resolveTrustedCardToken(raw: string): { cardId: string; name: string } | null {
+  const token = String(raw ?? '').replace(/\s+/g, '').trim();
+  if (!token) return null;
+  if (cardTokenCache.has(token)) return cardTokenCache.get(token) ?? null;
+  let found: { cardId: string; name: string } | null = null;
+  const direct = /^[A-Za-z0-9_]+$/.test(token) ? lookupConstructedCard(token) : null;
+  if (direct?.cardId && direct.name) found = { cardId: direct.cardId, name: direct.name };
+  if (!found) {
+    const hits = searchCardCatalog(token, 'constructed', null, 8);
+    const exact = hits.find((e) => e.name === token || e.cardId === token)
+      ?? hits.find((e) => e.name.replace(/\s+/g, '') === token);
+    if (exact?.cardId && exact.name) found = { cardId: exact.cardId, name: exact.name };
+  }
+  cardTokenCache.set(token, found);
+  return found;
 }
 
 /* ---------- 场景分类 ---------- */
@@ -455,11 +489,12 @@ export function classifyDecisions(fact: StoredFact): DecisionSample[] {
     if (!first) continue;
     const state = first.stateBefore ?? stateAtTurn(actions, fact.turnStates, turn);
     if (!state || !state.isMyTurn) continue;
-    const oppMinions = state.oppBoard ?? [];
+    // 潜行随从不能被攻击；只剩潜行时打脸是唯一选择，不算主动解场/打脸偏好
+    const oppMinions = (state.oppBoard ?? []).filter((m) => m && typeof m === 'object' && !m.stealth);
     if (!oppMinions.length) continue;
     // 攻击时对手有嘲讽：攻击被强制导向嘲讽/无法直接选脸，不计主动解场/打脸偏好
     if (oppMinions.some((m) => m.taunt)) continue;
-    const myAttacker = (state.myBoard ?? []).some((m) => m.canAttack !== false && m.atk > 0)
+    const myAttacker = (state.myBoard ?? []).some((m) => m && typeof m === 'object' && m.canAttack !== false && m.atk > 0)
       || (state.myHeroCanAttack === true && (state.myHeroAttack ?? 0) > 0);
     if (!myAttacker) continue;
     const choice = first.targetKind === 'hero' ? 'face' : 'clear';
@@ -480,7 +515,7 @@ export function classifyDecisions(fact: StoredFact): DecisionSample[] {
     if (!state.isMyTurn) continue;
     if (state.turn !== turn) continue;
     // 硬币/已生成牌只要在手里也可能是可主动打出的资源牌，不按 created 排除（自动施放在出手动作上排除）。
-    const hand = state.myHand.slice();
+    const hand = (state.myHand ?? []).filter((c) => c && typeof c === 'object').slice();
     const coins = hand.filter((c) => isCoinCardId(c.cardId) && c.cost <= 1).length;
     const budget = (Number(state.myMana) || 0) + coins;
     const affordable = hand
@@ -491,10 +526,10 @@ export function classifyDecisions(fact: StoredFact): DecisionSample[] {
     const pivot = affordable[0];
     const affordableTypes = new Set(affordable.map((x) => x.type));
     const affordableIds = new Set(affordable.map((x) => x.card.cardId).filter(Boolean));
-    // 只排除自动施放；玩家主动打出的硬币/衍生物/已生成牌照算「交资源」。
+    // 只认明确的玩家主动出牌来源（player_hand / generated）；source 缺失或 unknown 不算 commit。
     const played = actions.filter((a) =>
       a.who === 'me' && a.turn === turn && (a.kind === 'play' || a.kind === 'weapon')
-      && !a.autoCast && a.source !== 'auto_cast');
+      && (a.source === 'player_hand' || a.source === 'generated') && !a.autoCast);
     const committed = played.some((a) => {
       if (a.cardId && affordableIds.has(a.cardId)) return true;
       if (affordable.some((x) => sameCardName(x.card.name, a.cardName))) return true;
@@ -763,17 +798,18 @@ export function buildLearningAdviceContext(
     });
   };
 
-  // trade_face 场景
-  const hasOppMinions = (input.oppBoard ?? []).length > 0;
-  const hasTaunt = (input.oppBoard ?? []).some((m) => m.taunt);
-  const canAttack = (input.myBoard ?? []).some((m) => m.canAttack !== false && m.atk > 0)
+  // trade_face 场景：潜行随从不可被攻击，只剩潜行时没有主动选择目标的机会
+  const attackable = (input.oppBoard ?? []).filter((m) => m && typeof m === 'object' && !m.stealth);
+  const hasOppMinions = attackable.length > 0;
+  const hasTaunt = attackable.some((m) => m.taunt);
+  const canAttack = (input.myBoard ?? []).some((m) => m && typeof m === 'object' && m.canAttack !== false && m.atk > 0)
     || (input.myHeroCanAttack === true && (input.myHeroAttack ?? 0) > 0);
   if (hasOppMinions && !hasTaunt && canAttack) {
     pushScenario('trade_face', tradeFaceScenarioKey(input));
   }
 
   // resource 场景
-  const hand = (input.myHand ?? []).filter((c) => !c.created);
+  const hand = (input.myHand ?? []).filter((c) => c && typeof c === 'object' && !c.created);
   const coins = hand.filter((c) => isCoinCardId(c.cardId) && c.cost <= 1).length;
   const budget = (Number(input.myMana) || 0) + coins;
   const affordable = hand
@@ -833,21 +869,27 @@ function cleanCardToken(raw: string): string {
   return s;
 }
 
-function extractCardList(segment: string): string[] {
-  const out: string[] = [];
+function trustedAdviceCard(rawToken: string): { name: string; cardId: string } | null {
+  return resolveTrustedCardToken(rawToken);
+}
+
+function extractCardList(segment: string): { name: string; cardId: string }[] {
+  const out: { name: string; cardId: string }[] = [];
   for (const part of segment.split(/[、,，]/)) {
     const token = cleanCardToken(part);
     if (!token || token.length < 2 || token.length > 24) continue;
     if (ADVICE_CARD_STOP.test(token)) continue;
     if (/^\d+\/\d+/.test(token)) continue;
-    if (!out.includes(token)) out.push(token);
+    const trusted = trustedAdviceCard(token);
+    if (!trusted) continue;
+    if (!out.some((x) => x.cardId === trusted.cardId)) out.push(trusted);
   }
   return out;
 }
 
 export function parseAdviceTextPlan(text: string): AdvicePlan {
   const src = String(text ?? '');
-  const cards: { name: string }[] = [];
+  const cards: { name: string; cardId?: string }[] = [];
   const actions: string[] = [];
   let kind: AdvicePlan['kind'] = 'unknown';
 
@@ -855,21 +897,21 @@ export function parseAdviceTextPlan(text: string): AdvicePlan {
   if (after) {
     kind = 'develop';
     actions.push('resource');
-    for (const n of extractCardList(after[1])) cards.push({ name: n });
+    for (const n of extractCardList(after[1])) cards.push({ name: n.name, cardId: n.cardId });
   }
   const trade = /先换[:：]\s*([^\n。]+)/.exec(src);
   if (trade) {
     kind = kind === 'unknown' ? 'trade' : kind;
     actions.push('trade');
     const first = cleanCardToken(trade[1].split(/\s+打\s+|→|->/)[0] ?? '');
-    if (first && first.length >= 2 && first.length <= 24 && !ADVICE_CARD_STOP.test(first) && !/^\d+\/\d+/.test(first)) cards.push({ name: first });
+    if (first && first.length >= 2 && first.length <= 24 && !ADVICE_CARD_STOP.test(first) && !/^\d+\/\d+/.test(first)) { const n = trustedAdviceCard(first); if (n) cards.push({ name: n.name, cardId: n.cardId }); }
   }
   const clear = /清场[:：]\s*([^\n。]+)/.exec(src);
   if (clear) {
     if (kind === 'unknown') kind = 'trade';
     actions.push('trade');
     const first = cleanCardToken(clear[1].split(/[，,。]/)[0] ?? '');
-    if (first && first.length >= 2 && first.length <= 24 && !ADVICE_CARD_STOP.test(first)) cards.push({ name: first });
+    if (first && first.length >= 2 && first.length <= 24 && !ADVICE_CARD_STOP.test(first)) { const n = trustedAdviceCard(first); if (n) cards.push({ name: n.name, cardId: n.cardId }); }
   }
   if (/能斩杀/.test(src)) { kind = 'lethal'; actions.push('lethal'); }
   if (/危险[:：]/.test(src)) { if (kind === 'unknown') kind = 'danger'; actions.push('hold'); }
@@ -880,35 +922,57 @@ export function parseAdviceTextPlan(text: string): AdvicePlan {
   if (keepLine) {
     kind = kind === 'unknown' ? 'hold' : kind;
     actions.push('mulligan');
-    for (const n of extractCardList(keepLine[1])) cards.push({ name: n });
+    for (const n of extractCardList(keepLine[1])) cards.push({ name: n.name, cardId: n.cardId });
   }
   const tossLine = /换掉\s*([^，。\n；]+)/.exec(src);
   if (tossLine && /建议|换牌/.test(src)) {
     if (kind === 'unknown') kind = 'hold';
     actions.push('mulligan');
-    for (const n of extractCardList(tossLine[1])) cards.push({ name: n });
+    for (const n of extractCardList(tossLine[1])) cards.push({ name: n.name, cardId: n.cardId });
   }
   if (/建议全换/.test(src)) { if (kind === 'unknown') kind = 'hold'; actions.push('mulligan'); }
   const uniqCards = cards.filter((c, i) => cards.findIndex((x) => x.name === c.name) === i);
   return { kind, cards: uniqCards, actions: [...new Set(actions)] };
 }
 
-/** 严格白名单：只接受本机桌宠自身发出的成功 say 播报，排除消息/未完成/其他实例事件。 */
+function normSpokenText(x: string): string {
+  return x.replace(/<[^>]*>/g, '').replace(/\s+/g, '');
+}
+
+/** 校验并返回已验证的 beats 文本（只允许用 beats 解析）；与顶层 text 不一致/空 beats 返回 null。 */
+export function trustedSpokenText(s: {
+  type?: string; source?: string; senderKey?: string; text?: string; origin?: string; contextDelivery?: string;
+  meta?: Record<string, unknown>;
+}): string | null {
+  if (!s || typeof s.text !== 'string' || !s.text.trim()) return null;
+  if (s.source !== 'desktop-pet') return null;
+  if (s.type !== 'desktop-pet.self') return null;
+  if (s.senderKey !== undefined && s.senderKey !== 'desktop-pet.self') return null;
+  if (s.origin !== undefined && s.origin !== 'external') return null;
+  if (s.contextDelivery !== undefined && s.contextDelivery !== 'archive-only') return null;
+  const meta = s.meta;
+  if (!meta || meta.kind !== 'say') return null;
+  const beats = meta.beats;
+  if (!Array.isArray(beats) || beats.length === 0) return null;
+  const parts: string[] = [];
+  for (const b of beats) {
+    if (!b || typeof b !== 'object') return null;
+    const text = (b as { text?: unknown }).text;
+    if (typeof text !== 'string' || !text.trim()) return null;
+    parts.push(text);
+  }
+  const joined = parts.join('');
+  const nTop = normSpokenText(s.text);
+  if (!nTop || normSpokenText(joined) !== nTop) return null;
+  return joined;
+}
+
+/** 严格白名单：只接受本机桌宠自身发出的成功 say 播报（且 beats 与顶层文本一致）。 */
 export function isTrustedSpokenSay(s: {
   type?: string; source?: string; senderKey?: string; text?: string; origin?: string; contextDelivery?: string;
   meta?: Record<string, unknown>;
 }): boolean {
-  if (!s || typeof s.text !== 'string' || !s.text.trim()) return false;
-  if (s.source !== 'desktop-pet') return false;
-  if (s.type !== 'desktop-pet.self') return false;
-  if (s.senderKey !== undefined && s.senderKey !== 'desktop-pet.self') return false;
-  if (s.origin !== undefined && s.origin !== 'external') return false;
-  if (s.contextDelivery !== undefined && s.contextDelivery !== 'archive-only') return false;
-  const meta = s.meta;
-  if (!meta || meta.kind !== 'say') return false;
-  const beats = meta.beats;
-  if (!Array.isArray(beats) || beats.length === 0) return false;
-  return beats.some((x) => x && typeof (x as { text?: unknown }).text === 'string' && (x as { text: string }).text.trim().length > 0);
+  return trustedSpokenText(s) !== null;
 }
 
 /**
@@ -922,21 +986,26 @@ export function parseSpokenPlan(
 ): AdvicePlan {
   const src = String(text ?? '');
   const cards: { name: string; cardId?: string; entityId?: number; ambiguous?: boolean }[] = [];
-  const hand = [...visibleHand].filter((c) => c.cardId && !isCoinCardId(c.cardId));
+  const hand = [...visibleHand].filter((c) => c && typeof c === 'object' && c.cardId && !isCoinCardId(c.cardId) && trustedCardName(c.cardId));
   const seenNames = new Set<string>();
-  // 按可见手牌名字最长优先；同名多实例（同名双持）标记 ambiguous，不随便取第一个 entityId
-  const groups: { name: string; matches: VisibleHandCardState[] }[] = [];
+  // 只信卡表规范名；按播报文本里首次出现位置排序（不再按名字长度降序）
+  const groups: { name: string; pos: number; matches: VisibleHandCardState[] }[] = [];
   for (const h of hand) {
-    const display = h.name || cardName(h.cardId) || '';
+    const display = trustedCardName(h.cardId) || '';
     if (!display || display.length < 2) continue;
     const key = display.replace(/\s+/g, '');
     if (seenNames.has(key)) continue;
     seenNames.add(key);
-    groups.push({ name: display, matches: hand.filter((x) => (x.name || cardName(x.cardId) || '').replace(/\s+/g, '') === key) });
+    const pos = src.indexOf(display);
+    if (pos < 0) continue;
+    groups.push({
+      name: display,
+      pos,
+      matches: hand.filter((x) => (trustedCardName(x.cardId) || '').replace(/\s+/g, '') === key),
+    });
   }
-  groups.sort((x, y) => y.name.length - x.name.length);
+  groups.sort((x, y) => x.pos - y.pos || y.name.length - x.name.length);
   for (const g of groups) {
-    if (!src.includes(g.name)) continue;
     if (cards.some((c) => sameCardName(c.name, g.name))) continue;
     if (g.matches.length > 1) {
       cards.push({ name: g.name, cardId: g.matches[0].cardId, ambiguous: true });
@@ -958,57 +1027,83 @@ export function parseSpokenPlan(
   else if (actions.includes('hold')) kind = 'hold';
   else if (cards.length) kind = 'develop';
 
-  // 目标：只接受当时可见场面真实存在的随从（按卡名/卡Id匹配）；匹配不到（含任意标记）直接丢弃。
+  // 目标：只接受当时可见场面真实存在且可唯一/显式确认的随从；原始名字/标记一律不作目标名。
   let targetName: string | undefined;
   let targetEntityId: number | undefined;
   let targetCardId: string | undefined;
-  const boards = [...(visible?.oppBoard ?? []), ...(visible?.myBoard ?? [])];
+  let targetAmbiguous: boolean | undefined;
+  const boards = [...(visible?.oppBoard ?? []), ...(visible?.myBoard ?? [])]
+    .filter((m) => m && typeof m === 'object' && trustedCardName(m.cardId));
   const tm = /撞[^，。,.]*?的\s*([^\s，。,.、；;]{1,24})/.exec(src);
   if (tm && tm[1] && boards.length) {
     const candidate = tm[1].replace(/[，。,.、；;]$/g, '');
-    const hit = boards.find((m) => sameCardName(m.name || cardName(m.cardId), candidate));
-    if (hit) {
-      targetName = hit.name || cardName(hit.cardId) || candidate;
+    const hits = boards.filter((m) => sameCardName(trustedCardName(m.cardId) || '', candidate));
+    if (hits.length === 1) {
+      const hit = hits[0];
+      targetName = trustedCardName(hit.cardId);
       targetEntityId = hit.id;
       targetCardId = hit.cardId;
+    } else if (hits.length > 1) {
+      const hit = hits[0];
+      targetName = trustedCardName(hit.cardId);
+      targetCardId = hit.cardId;
+      targetAmbiguous = true;
     }
   }
   return {
     kind,
     cards,
     actions: [...new Set(actions)],
-    ...(targetName ? { targetName, targetEntityId, targetCardId } : {}),
+    ...(targetName ? { targetName, targetCardId, ...(targetEntityId !== undefined ? { targetEntityId } : {}), ...(targetAmbiguous ? { targetAmbiguous: true } : {}) } : {}),
   };
 }
 
 function enrichPlan(plan: AdvicePlan, state: VisibleState | null): AdvicePlan {
   if (!state) return plan;
-  const hand = state.myHand ?? [];
-  const cards = plan.cards.map((c) => {
-    if (c.ambiguous) return c;
-    const matches = hand.filter((h) =>
+  const hand = (state.myHand ?? []).filter((h) => h && typeof h === 'object' && trustedCardName(h.cardId));
+  const cards: AdvicePlan['cards'] = [];
+  for (const c of plan.cards) {
+    // 未知牌名/任意标记一律丢弃；命中可见手牌或可信卡表的规范名/卡Id 才保留
+    const trustedByState = hand.find((h) =>
       (c.entityId !== undefined && h.id === c.entityId)
       || (c.cardId && h.cardId === c.cardId)
-      || sameCardName(h.name || cardName(h.cardId), c.name));
+      || (c.name && sameCardName(trustedCardName(h.cardId) || '', c.name)));
+    const trustedByTable = trustedByState
+      ? { cardId: trustedByState.cardId, name: trustedCardName(trustedByState.cardId)! }
+      : (c.cardId ? (trustedCardName(c.cardId) ? { cardId: c.cardId, name: trustedCardName(c.cardId)! } : null)
+        : c.name ? resolveTrustedCardToken(c.name) : null);
+    if (!trustedByTable) continue;
+    if (c.ambiguous) {
+      cards.push({ name: trustedByTable.name, cardId: c.cardId ?? trustedByTable.cardId, ambiguous: true });
+      continue;
+    }
+    const matches = hand.filter((h) =>
+      (c.entityId !== undefined && h.id === c.entityId)
+      || h.cardId === trustedByTable.cardId
+      || sameCardName(trustedCardName(h.cardId) || '', trustedByTable.name));
     if (matches.length > 1) {
-      const { entityId: _drop, ...rest } = c;
-      return { ...rest, cardId: c.cardId ?? matches[0].cardId, ambiguous: true };
+      cards.push({ name: trustedByTable.name, cardId: trustedByTable.cardId, ambiguous: true });
+    } else if (matches.length === 1) {
+      cards.push({ name: trustedByTable.name, cardId: trustedByTable.cardId, entityId: c.entityId ?? matches[0].id });
+    } else {
+      cards.push({ name: trustedByTable.name, cardId: trustedByTable.cardId, ...(c.entityId !== undefined ? { entityId: c.entityId } : {}) });
     }
-    if (matches.length === 1) {
-      return { ...c, cardId: c.cardId ?? matches[0].cardId, entityId: c.entityId ?? matches[0].id };
-    }
-    return c;
-  });
+  }
   return { ...plan, cards };
 }
 
 export function validatePlanRules(plan: AdvicePlan, state: VisibleState | null, turn: number | null): Omit<RuleError, 'id' | 'gameId' | 'turn' | 'source'>[] {
   if (!state) return [];
   const out: Omit<RuleError, 'id' | 'gameId' | 'turn' | 'source'>[] = [];
-  const hand = state.myHand ?? [];
+  const hand = (state.myHand ?? []).filter((c) => c && typeof c === 'object');
   const coins = hand.filter((c) => isCoinCardId(c.cardId) && c.cost <= 1).length;
-  const budget = (Number(state.myMana) || 0) + coins;
-  const manaKnown = Number(state.myManaMax) > 0 || Number(state.myMana) > 0;
+  const manaRaw = state.myMana as unknown;
+  const maxRaw = state.myManaMax as unknown;
+  const manaNum = typeof manaRaw === 'number' && Number.isFinite(manaRaw) ? manaRaw : NaN;
+  const maxNum = typeof maxRaw === 'number' && Number.isFinite(maxRaw) ? maxRaw : NaN;
+  const isHold = plan.kind === 'hold' || plan.actions.includes('hold');
+  const budget = (Number.isFinite(manaNum) ? manaNum : 0) + coins;
+  const manaKnown = !isHold && turn !== 0 && Number.isFinite(manaNum) && Number.isFinite(maxNum) && maxNum > 0 && state.turn === turn;
   for (const card of plan.cards) {
     if (card.ambiguous) continue;
     const inHand = hand.find((h) => (card.cardId && h.cardId === card.cardId) || (card.entityId !== undefined && h.id === card.entityId) || sameCardName(h.name || cardName(h.cardId), card.name));
@@ -1027,8 +1122,8 @@ export function validatePlanRules(plan: AdvicePlan, state: VisibleState | null, 
     out.push({ kind: 'invalid_target', detail: '建议解场/交换，但对手当时空场（无合法目标）' });
   }
   if (plan.targetName) {
-    const onOppBoard = (state.oppBoard ?? []).some((m) => sameCardName(m.name || cardName(m.cardId), plan.targetName));
-    const onMyBoard = (state.myBoard ?? []).some((m) => sameCardName(m.name || cardName(m.cardId), plan.targetName));
+    const onOppBoard = (state.oppBoard ?? []).some((m) => m && typeof m === 'object' && sameCardName(trustedCardName(m.cardId) || '', plan.targetName));
+    const onMyBoard = (state.myBoard ?? []).some((m) => m && typeof m === 'object' && sameCardName(trustedCardName(m.cardId) || '', plan.targetName));
     if (!onOppBoard && !onMyBoard) {
       out.push({ kind: 'invalid_target', detail: '提到的目标不在当时可见场面里' });
     }
@@ -1038,8 +1133,7 @@ export function validatePlanRules(plan: AdvicePlan, state: VisibleState | null, 
 
 type Order = 'before' | 'after' | 'unknown';
 
-function actionTimeValue(a: FactAction, gameDate?: string): number | null {
-  // 优先真实动作日志时间（有本局日期可组合时）；观测时刻只作离线/无日志时间兜底。
+function actionTimeCandidates(a: FactAction, gameDate?: string): number[] {
   if (a.logTime && gameDate) {
     const m = /^(\d{2}):(\d{2}):(\d{2})(?:\.(\d+))?/.exec(a.logTime);
     const dm = /^(\d{4}-\d{2}-\d{2})/.exec(gameDate);
@@ -1047,22 +1141,31 @@ function actionTimeValue(a: FactAction, gameDate?: string): number | null {
       const offRaw = /(Z|[+-]\d{2}:\d{2})$/.exec(gameDate)?.[1] ?? '';
       const frac = (m[4] ?? '').slice(0, 3).padEnd(3, '0');
       const t = Date.parse(`${dm[1]}T${m[1]}:${m[2]}:${m[3]}.${frac}${offRaw}`);
-      if (Number.isFinite(t)) return t;
+      if (Number.isFinite(t)) {
+        // 跨午夜：日志只有 HH:MM:SS，取与本局日期相邻三天中离播报时刻最近的一天
+        return [t, t + 24 * 60 * 60 * 1000, t - 24 * 60 * 60 * 1000];
+      }
     }
   }
   if (a.observedAt) {
     const t = Date.parse(a.observedAt);
-    if (Number.isFinite(t)) return t;
+    if (Number.isFinite(t)) return [t];
   }
-  return null;
+  return [];
 }
 
 function compareTimes(sayTs: string | undefined, action: FactAction, gameDate?: string): Order {
   if (!sayTs) return 'unknown';
   const s = Date.parse(sayTs);
   if (!Number.isFinite(s)) return 'unknown';
-  const a = actionTimeValue(action, gameDate);
-  if (a === null) return 'unknown';
+  const cands = actionTimeCandidates(action, gameDate);
+  if (!cands.length) return 'unknown';
+  let a = cands[0];
+  let bestDist = Math.abs(a - s);
+  for (const t of cands.slice(1)) {
+    const d = Math.abs(t - s);
+    if (d < bestDist) { a = t; bestDist = d; }
+  }
   // 等号不算 before：同一时刻按晚到处理
   return s < a ? 'before' : 'after';
 }
@@ -1145,7 +1248,7 @@ export function comparePlanToActions(plan: AdvicePlan, actions: readonly FactAct
   if (!myActions.length) {
     return { outcome: 'unknown', executed: [], unexecuted: [], actual };
   }
-  if (plan.cards.some((c) => c.ambiguous)) {
+  if (plan.cards.some((c) => c.ambiguous) || plan.targetAmbiguous) {
     return { outcome: 'unknown', executed: [], unexecuted: plan.cards.map((c) => ({ name: c.name })), actual };
   }
   const activePlays = myActions.filter(isActivePlay);
@@ -1189,9 +1292,10 @@ export function comparePlanToActions(plan: AdvicePlan, actions: readonly FactAct
     if (plan.targetEntityId !== undefined || plan.targetName) {
       const hitTarget = myActions.some((a) =>
         (a.kind === 'attack' || a.kind === 'play')
-        && ((plan.targetEntityId !== undefined && a.targetEntityId === plan.targetEntityId)
-          || (plan.targetCardId && a.targetCardId && a.targetCardId === plan.targetCardId)
-          || (plan.targetName && sameCardName(a.targetName, plan.targetName))));
+        && (plan.targetEntityId !== undefined
+          ? a.targetEntityId === plan.targetEntityId
+          : plan.targetCardId ? a.targetCardId === plan.targetCardId
+            : Boolean(plan.targetName && sameCardName(a.targetName, plan.targetName))));
       if (!hitTarget) targetMismatch = true;
     } else if (plan.actions.includes('face') && !plan.actions.includes('trade')) {
       if (!attacks.some((a) => a.targetKind === 'hero')) targetMismatch = true;
@@ -1205,17 +1309,30 @@ export function comparePlanToActions(plan: AdvicePlan, actions: readonly FactAct
   }
 
   if (plan.actions.length) {
-    if (plan.actions.includes('face') || plan.actions.includes('trade')) {
-      if (!attacks.length) return { outcome: 'different', executed, unexecuted, actual };
-      const firstAttack = attacks[0];
-      const wantFace = plan.actions.includes('face') && !plan.actions.includes('trade');
-      const isFace = firstAttack.targetKind === 'hero';
-      const ok = wantFace ? isFace : (!isFace ? true : false);
-      return { outcome: ok ? 'match' : 'different', executed: [], unexecuted: [], actual };
-    }
     if (plan.actions.includes('hold')) {
       // 只说了保留/空过、没有具体牌名：不编确定结论
       return { outcome: 'unknown', executed, unexecuted, actual };
+    }
+    const face = plan.actions.includes('face');
+    const trade = plan.actions.includes('trade');
+    if (face || trade) {
+      if (!attacks.length) return { outcome: 'different', executed, unexecuted, actual };
+      // 明确目标按实例/卡Id/名字核验；有 targetEntityId 必须同一实体，不拿同名替代
+      if (plan.targetEntityId !== undefined || plan.targetCardId || plan.targetName) {
+        const hit = attacks.some((a) => (plan.targetEntityId !== undefined
+          ? a.targetEntityId === plan.targetEntityId
+          : plan.targetCardId ? a.targetCardId === plan.targetCardId
+            : Boolean(plan.targetName && sameCardName(a.targetName, plan.targetName))));
+        if (!hit) return { outcome: 'different', executed, unexecuted, actual };
+        return { outcome: 'match', executed, unexecuted, actual };
+      }
+      if (face && trade) return { outcome: 'unknown', executed, unexecuted, actual };
+      const firstAttack = attacks[0];
+      if (firstAttack.targetKind !== 'hero' && firstAttack.targetKind !== 'minion') {
+        return { outcome: 'unknown', executed, unexecuted, actual };
+      }
+      const ok = face ? firstAttack.targetKind === 'hero' : firstAttack.targetKind === 'minion';
+      return { outcome: ok ? 'match' : 'different', executed, unexecuted, actual };
     }
   }
   return { outcome: 'unknown', executed, unexecuted, actual };
@@ -1350,19 +1467,23 @@ export function correlateSuggestions(input: CorrelateInput): CorrelateOutput {
     turn: number | null;
     state: VisibleState | null;
     plan: AdvicePlan;
+    trustedText: string;
   }
   const rawSays: RawSay[] = [];
   for (const say of says) {
     const ext = precedingExtForSay(exts, say);
     const turn = ext?.turn ?? null;
     const state = turn !== null && turn > 0 ? stateAtTurn(actions, input.turnStates, turn) : null;
-    const plan = parseSpokenPlan(say.text, state?.myHand ?? [], {
+    const trustedText = trustedSpokenText(say);
+    if (trustedText === null) continue;
+    const plan = parseSpokenPlan(trustedText, state?.myHand ?? [], {
       oppBoard: state?.oppBoard ?? [],
       myBoard: state?.myBoard ?? [],
     });
     if (!plan.cards.length && !plan.actions.length) continue;
     const enriched = state ? enrichPlan(plan, state) : plan;
-    rawSays.push({ say, ext, turn, state, plan: enriched });
+    if (!enriched.cards.length && !enriched.actions.length) continue;
+    rawSays.push({ say, ext, turn, state, plan: enriched, trustedText });
   }
 
   const byExt = new Map<string, RawSay[]>();
@@ -1375,7 +1496,7 @@ export function correlateSuggestions(input: CorrelateInput): CorrelateOutput {
   }
 
   for (const r of rawSays) {
-    const { say, ext, turn, state, plan } = r;
+    const { say, ext, turn, state, plan, trustedText } = r;
     const myActions = actualActionsForTurn(actions, turn);
     let association: StoredSuggestion['association'];
     if (!ext) association = 'unknown';
@@ -1416,7 +1537,7 @@ export function correlateSuggestions(input: CorrelateInput): CorrelateOutput {
       spoken: true,
       ...(say.cursor !== undefined ? { spokenCursor: say.cursor } : {}),
       ...(say.ts ? { spokenTs: say.ts } : {}),
-      spokenHash: shortHash(say.text, 16),
+      spokenHash: shortHash(trustedText, 16),
       ...(ext ? { associatedExtId: ext.id } : {}),
       association,
     };
@@ -1688,7 +1809,16 @@ function writeAtomic(path: string, text: string): void {
     fsyncSync(fd);
     closeSync(fd);
     fd = null;
-    renameSync(tmp, path);
+    let renamed = false;
+    for (let attempt = 0; attempt < 6; attempt += 1) {
+      try { renameSync(tmp, path); renamed = true; break; }
+      catch (err) {
+        const code = (err as NodeJS.ErrnoException).code;
+        if (code !== 'EPERM' && code !== 'EACCES' && code !== 'EBUSY') throw err;
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20 + attempt * 20);
+      }
+    }
+    if (!renamed) throw new Error('原子替换失败（rename 重试耗尽）');
   } finally {
     if (fd !== null) { try { closeSync(fd); } catch { /* ignore */ } }
     try { unlinkSync(tmp); } catch { /* ignore */ }
@@ -1706,7 +1836,10 @@ export interface LearningStoreOptions {
   now?: () => string;
 }
 
-export type RecordGameOutcome = 'recorded' | 'duplicate' | 'cleared' | 'invalid';
+export type RecordGameOutcome = 'recorded' | 'duplicate' | 'cleared' | 'skipped' | 'invalid';
+
+const LOCK_TIMEOUT_MS = 2000;
+const LOCK_STALE_MS = 30_000;
 
 function isObj(v: unknown): v is Record<string, unknown> {
   return Boolean(v) && typeof v === 'object' && !Array.isArray(v);
@@ -1714,6 +1847,72 @@ function isObj(v: unknown): v is Record<string, unknown> {
 
 function isStringArray(v: unknown): v is string[] {
   return Array.isArray(v) && v.every((x) => typeof x === 'string');
+}
+
+function validVisibleStateRuntime(st: unknown): boolean {
+  if (!isObj(st)) return false;
+  if (typeof st.turn !== 'number' || typeof st.isMyTurn !== 'boolean') return false;
+  for (const key of ['myHand', 'myBoard', 'oppBoard'] as const) {
+    const arr = st[key];
+    if (arr === undefined) continue;
+    if (!Array.isArray(arr)) return false;
+    for (const item of arr) {
+      if (!isObj(item) || typeof item.cardId !== 'string') return false;
+      if (typeof item.id !== 'number') return false;
+    }
+  }
+  return true;
+}
+
+/** 运行期防御性清洗可见局面：过滤 null/坏元素，名称只留可信卡表规范名，保留 canAttack:false。 */
+export function sanitizeVisibleState(state: unknown): VisibleState | undefined {
+  if (!isObj(state)) return undefined;
+  const num = (v: unknown, d = 0): number => (typeof v === 'number' && Number.isFinite(v) ? v : d);
+  const rawNums = {
+    myMana: (state as Record<string, unknown>).myMana as unknown,
+    myManaMax: (state as Record<string, unknown>).myManaMax as unknown,
+  };
+  const hand = (Array.isArray(state.myHand) ? state.myHand : [])
+    .filter((x): x is Record<string, unknown> => isObj(x) && typeof x.cardId === 'string')
+    .map((c) => ({
+      id: num(c.id),
+      cardId: String(c.cardId),
+      name: trustedCardName(String(c.cardId)) || '',
+      cost: num(c.cost),
+      ...(c.created === true ? { created: true } : {}),
+    }));
+  const minion = (m: Record<string, unknown>): VisibleMinionState => ({
+    id: num(m.id),
+    cardId: String(m.cardId ?? ''),
+    name: trustedCardName(String(m.cardId ?? '')) || '',
+    atk: num(m.atk),
+    health: num(m.health),
+    ...(m.taunt === true ? { taunt: true } : {}),
+    canAttack: m.canAttack !== false,
+    ...(m.stealth === true ? { stealth: true } : {}),
+  });
+  const board = (arr: unknown): VisibleMinionState[] => (Array.isArray(arr) ? arr : [])
+    .filter((x): x is Record<string, unknown> => isObj(x) && typeof x.cardId === 'string')
+    .map(minion);
+  return {
+    turn: num(state.turn),
+    isMyTurn: state.isMyTurn === true,
+    step: typeof state.step === 'string' ? state.step : '',
+    myMana: (typeof rawNums.myMana === 'number' ? rawNums.myMana : rawNums.myMana as never),
+    myManaMax: (typeof rawNums.myManaMax === 'number' ? rawNums.myManaMax : rawNums.myManaMax as never),
+    myHealth: num(state.myHealth),
+    myArmor: num(state.myArmor),
+    oppHealth: num(state.oppHealth),
+    oppArmor: num(state.oppArmor),
+    myHeroAttack: num(state.myHeroAttack),
+    myHeroCanAttack: state.myHeroCanAttack === true,
+    myHand: hand,
+    myBoard: board(state.myBoard),
+    oppBoard: board(state.oppBoard),
+    oppHandCount: num(state.oppHandCount),
+    myDeckCount: num(state.myDeckCount),
+    oppDeckCount: num(state.oppDeckCount),
+  };
 }
 
 /** 深度校验磁盘档：任何嵌套 null/坏对象/非数组都判坏档（降级为空并从下一局重建），不抛到调用方。 */
@@ -1725,8 +1924,14 @@ export function validateLearningData(raw: unknown): LearningData {
   if (!Array.isArray(rawResults)) throw new Error('results 不是数组');
   for (const f of rawFacts) {
     if (!isObj(f) || typeof f.gameId !== 'string' || !f.gameId) throw new Error('facts 元素缺 gameId');
-    if (!Array.isArray(f.actions) || !f.actions.every((x) => isObj(x) && typeof x.seq === 'number' && typeof x.turn === 'number' && typeof x.kind === 'string')) {
-      throw new Error('facts.actions 结构无效');
+    if (!Array.isArray(f.actions)) throw new Error('facts.actions 结构无效');
+    for (const act of f.actions) {
+      if (!isObj(act) || typeof act.seq !== 'number' || typeof act.turn !== 'number' || typeof act.kind !== 'string') {
+        throw new Error('facts.actions 结构无效');
+      }
+      if (act.stateBefore !== undefined && !validVisibleStateRuntime(act.stateBefore)) {
+        throw new Error('facts.actions.stateBefore 结构无效');
+      }
     }
     if (f.turnStates !== undefined && (!Array.isArray(f.turnStates) || !f.turnStates.every((x) => isObj(x) && typeof x.turn === 'number' && isObj(x.state)))) {
       throw new Error('facts.turnStates 结构无效');
@@ -1734,9 +1939,7 @@ export function validateLearningData(raw: unknown): LearningData {
     if (f.turnStates !== undefined) {
       for (const ts of f.turnStates as unknown[]) {
         const st = (ts as { state?: unknown }).state;
-        if (!isObj(st) || (st.myHand !== undefined && !Array.isArray(st.myHand)) || (st.oppBoard !== undefined && !Array.isArray(st.oppBoard))) {
-          throw new Error('facts.turnStates.state 结构无效');
-        }
+        if (!validVisibleStateRuntime(st)) throw new Error('facts.turnStates.state 结构无效');
       }
     }
     if (f.opening !== undefined && f.opening !== null) {
@@ -1777,7 +1980,7 @@ export function validateLearningData(raw: unknown): LearningData {
       throw new Error('ruleErrors 元素结构无效');
     }
   }
-  for (const key of ['clearedIds', 'retiredIds', 'excluded'] as const) {
+  for (const key of ['clearedIds', 'retiredIds', 'skippedIds', 'excluded'] as const) {
     if (raw[key] !== undefined && !isStringArray(raw[key])) throw new Error(`${key} 不是字符串数组`);
   }
   if (raw.derived !== undefined) {
@@ -1791,6 +1994,7 @@ export function validateLearningData(raw: unknown): LearningData {
     clearedAt: typeof raw.clearedAt === 'string' ? raw.clearedAt : null,
     clearedIds: (raw.clearedIds as string[] | undefined) ?? [],
     retiredIds: (raw.retiredIds as string[] | undefined) ?? [],
+    skippedIds: (raw.skippedIds as string[] | undefined) ?? [],
     excluded: (raw.excluded as string[] | undefined) ?? [],
     facts: rawFacts as StoredFact[],
     results: rawResults as StoredResult[],
@@ -1804,6 +2008,7 @@ export function validateLearningData(raw: unknown): LearningData {
 export class LearningStore {
   readonly dir: string;
   readonly filePath: string;
+  readonly barrierPath: string;
   private data: LearningData = emptyLearningData();
   private degraded = false;
   private loaded = false;
@@ -1814,29 +2019,92 @@ export class LearningStore {
   constructor(dir: string, opts: LearningStoreOptions = {}) {
     this.dir = dir;
     this.filePath = join(dir, 'learning.json');
+    this.barrierPath = join(dir, 'barrier.json');
     this.log = opts.log;
     this.getSettings = opts.getSettings ?? (() => normalizeLearningSettings({}));
     this.now = opts.now ?? (() => new Date().toISOString());
   }
 
-  /** 每次操作前从磁盘重载（多实例合并写前读最新），坏档统一降级为空并告警一次。 */
+  private readBarrierLocked(): string[] {
+    try {
+      if (!existsSync(this.barrierPath)) return [];
+      const raw = JSON.parse(readFileSync(this.barrierPath, 'utf8')) as unknown;
+      if (!isObj(raw)) return [];
+      const ids = raw.skippedIds;
+      if (ids !== undefined && !isStringArray(ids)) return [];
+      return (ids as string[] | undefined) ?? [];
+    } catch {
+      return [];
+    }
+  }
+
+  private writeBarrierLocked(ids: string[]): void {
+    mkdirSync(this.dir, { recursive: true });
+    writeAtomic(this.barrierPath, JSON.stringify({ version: 1, skippedIds: [...new Set(ids)].slice(-5000) }, null, 2));
+  }
+
+  /** 每次操作前从磁盘重载（锁内读写合并最新；读路径看到原子替换后的完整文件）。 */
   private loadLatest(): void {
     try {
-      if (!existsSync(this.filePath)) {
-        if (!this.loaded) this.data = emptyLearningData();
-        this.loaded = true;
-        this.degraded = false;
-        return;
+      let base = emptyLearningData();
+      if (existsSync(this.filePath)) {
+        const raw = JSON.parse(readFileSync(this.filePath, 'utf8')) as unknown;
+        base = validateLearningData(raw);
       }
-      const raw = JSON.parse(readFileSync(this.filePath, 'utf8')) as unknown;
-      this.data = validateLearningData(raw);
+      const barrierSkipped = this.readBarrierLocked();
+      if (barrierSkipped.length) base.skippedIds = [...new Set([...(base.skippedIds ?? []), ...barrierSkipped])];
+      this.data = base;
       this.loaded = true;
       this.degraded = false;
     } catch (error) {
       if (!this.degraded) this.log?.warn(`学习记录读取失败，已降级为空数据（不影响普通陪打）：${(error as Error).message}`);
       this.data = emptyLearningData();
+      const barrierSkipped = this.readBarrierLocked();
+      if (barrierSkipped.length) this.data.skippedIds = barrierSkipped;
       this.loaded = true;
       this.degraded = true;
+    }
+  }
+
+  private acquireLock(): string {
+    mkdirSync(this.dir, { recursive: true });
+    const lockPath = join(this.dir, 'learning.lock');
+    const deadline = Date.now() + LOCK_TIMEOUT_MS;
+    for (;;) {
+      try {
+        const fd = openSync(lockPath, 'wx');
+        try {
+          writeFileSync(fd, JSON.stringify({ pid: process.pid, at: Date.now() }), 'utf8');
+          fsyncSync(fd);
+        } finally {
+          closeSync(fd);
+        }
+        return lockPath;
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        if (code !== 'EEXIST' && code !== 'EPERM' && code !== 'EACCES') throw error;
+        // 回收陈旧锁：持有进程已死，或锁文件长时间未释放
+        try {
+          const info = JSON.parse(readFileSync(lockPath, 'utf8')) as { pid?: unknown };
+          const pid = typeof info.pid === 'number' ? info.pid : null;
+          let alive = false;
+          if (pid !== null && pid !== process.pid) {
+            try { process.kill(pid, 0); alive = true; }
+            catch (e) { alive = (e as NodeJS.ErrnoException).code === 'EPERM'; }
+          } else if (pid === process.pid) {
+            alive = true;
+          }
+          const age = Date.now() - statSync(lockPath).mtimeMs;
+          if (!alive || age > LOCK_STALE_MS) {
+            try { unlinkSync(lockPath); } catch { /* 另一个进程可能已回收 */ }
+            continue;
+          }
+        } catch {
+          // 锁文件正在写入/刚被删除，短暂重试
+        }
+        if (Date.now() >= deadline) throw new Error('学习记录锁等待超时（另一写者占用中，本次操作未执行）');
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 12);
+      }
     }
   }
 
@@ -1861,17 +2129,22 @@ export class LearningStore {
     }
   }
 
-  /** 读-改-写单事务：先读最新盘上数据；写失败回滚内存并抛出，不谎报成功。 */
-  private mutate<T>(fn: (data: LearningData) => T, save = true): T {
-    this.loadLatest();
-    const backup = JSON.stringify(this.data);
+  /** 跨进程互斥的读-改-写事务：锁内重载最新盘、修改、写盘/回滚，finally 释放。 */
+  private mutate<T>(fn: (data: LearningData) => T, shouldSave: (result: T) => boolean = () => true): T {
+    const lock = this.acquireLock();
     try {
-      const result = fn(this.data);
-      if (save) this.persistOrThrow();
-      return result;
-    } catch (error) {
-      this.data = JSON.parse(backup) as LearningData;
-      throw error;
+      this.loadLatest();
+      const backup = JSON.stringify(this.data);
+      try {
+        const result = fn(this.data);
+        if (shouldSave(result)) this.persistOrThrow();
+        return result;
+      } catch (error) {
+        this.data = JSON.parse(backup) as LearningData;
+        throw error;
+      }
+    } finally {
+      try { unlinkSync(lock); } catch { /* ignore */ }
     }
   }
 
@@ -1887,13 +2160,9 @@ export class LearningStore {
 
   recordGame(fact: StoredFact, result: StoredResult): RecordGameOutcome {
     if (!fact || typeof fact.gameId !== 'string' || !fact.gameId) return 'invalid';
-    // 只读预检：重复/清空屏障/已淘汰旧局直接返回，不产生任何写盘（旧补报不刷新学习快照）
-    this.loadLatest();
-    if (this.data.clearedIds.includes(fact.gameId)) return 'cleared';
-    if (this.data.retiredIds.includes(fact.gameId)) return 'duplicate';
-    if (this.data.facts.some((f) => f.gameId === fact.gameId)) return 'duplicate';
     return this.mutate((data) => {
       if (data.clearedIds.includes(fact.gameId)) return 'cleared';
+      if ((data.skippedIds ?? []).includes(fact.gameId)) return 'skipped';
       if (data.retiredIds.includes(fact.gameId)) return 'duplicate';
       if (data.facts.some((f) => f.gameId === fact.gameId)) return 'duplicate';
       data.facts.push({ ...fact, schemaVersion: LEARNING_SCHEMA_VERSION, recordedAt: this.now() });
@@ -1912,25 +2181,54 @@ export class LearningStore {
         data.retiredIds = [...retired].slice(-5000);
       }
       return 'recorded';
-    });
+    }, (outcome) => outcome === 'recorded');
+  }
+
+  /** 暂停局跳过屏障：只写 barrier.json（哈希 gameId），不改 learning.json。 */
+  skipGame(gameId: string): boolean {
+    if (!gameId) return false;
+    const lock = this.acquireLock();
+    try {
+      const ids = this.readBarrierLocked();
+      if (!ids.includes(gameId)) {
+        ids.push(gameId);
+        this.writeBarrierLocked(ids);
+      }
+      if (this.loaded) this.data.skippedIds = [...new Set([...(this.data.skippedIds ?? []), gameId])];
+      return true;
+    } catch (error) {
+      this.log?.warn(`暂停局跳过屏障写入失败：${(error as Error).message}`);
+      return false;
+    } finally {
+      try { unlinkSync(lock); } catch { /* ignore */ }
+    }
+  }
+
+  isSkippedGame(gameId: string): boolean {
+    this.loadLatest();
+    return (this.data.skippedIds ?? []).includes(gameId);
   }
 
   recordSuggestions(gameId: string, suggestions: StoredSuggestion[], ruleErrors: RuleError[] = []): void {
     this.mutate((data) => {
-      if (!data.facts.some((f) => f.gameId === gameId)) return;
+      if (!data.facts.some((f) => f.gameId === gameId)) return false;
+      let changed = false;
       const seen = new Set(data.suggestions.map((s) => s.id));
       for (const s of suggestions) {
         if (!s || seen.has(s.id)) continue;
         seen.add(s.id);
         data.suggestions.push({ ...s, gameId });
+        changed = true;
       }
       const seenErr = new Set(data.ruleErrors.map((r) => r.id));
       for (const r of ruleErrors) {
         if (!r || seenErr.has(r.id)) continue;
         seenErr.add(r.id);
         data.ruleErrors.push({ ...r, gameId });
+        changed = true;
       }
-    });
+      return changed;
+    }, (changed) => changed);
   }
 
   exclude(gameId: string): boolean {
@@ -1938,7 +2236,7 @@ export class LearningStore {
       if (!data.facts.some((f) => f.gameId === gameId)) return false;
       data.excluded = [...new Set([...data.excluded, gameId])];
       return true;
-    });
+    }, (changed) => changed);
   }
 
   include(gameId: string): boolean {
@@ -1946,7 +2244,7 @@ export class LearningStore {
       if (!data.excluded.includes(gameId)) return false;
       data.excluded = data.excluded.filter((x) => x !== gameId);
       return true;
-    });
+    }, (changed) => changed);
   }
 
   rebuild(): DerivedState {
@@ -1974,14 +2272,16 @@ export class LearningStore {
           ...extraIds.filter(Boolean),
         ]);
         const retired = data.retiredIds.slice(-5000);
+        const skipped = [...new Set([...(data.skippedIds ?? []), ...this.readBarrierLocked()])].slice(-5000);
         this.data = {
           ...emptyLearningData(),
           clearedAt: ts,
           clearedIds: [...tomb].slice(-5000),
           retiredIds: retired,
+          skippedIds: skipped,
         };
         return true;
-      });
+      }, (ok) => ok);
     } catch {
       return false;
     }
@@ -2048,29 +2348,37 @@ export class LearningStore {
   }
 
   static toFactActions(actions: readonly ActionRecord[]): FactAction[] {
-    return actions.map((a) => ({
-      seq: a.seq,
-      turn: a.turn,
-      who: a.who,
-      kind: a.kind,
-      ...(a.entityId !== undefined ? { entityId: a.entityId } : {}),
-      ...(a.cardId ? { cardId: a.cardId } : {}),
-      ...(a.cardName ? { cardName: a.cardName } : {}),
-      ...(a.targetEntityId !== undefined ? { targetEntityId: a.targetEntityId } : {}),
-      ...(a.targetCardId ? { targetCardId: a.targetCardId } : {}),
-      ...(a.targetName ? { targetName: a.targetName } : {}),
-      ...(a.targetKind ? { targetKind: a.targetKind } : {}),
-      ...(a.cost !== undefined ? { cost: a.cost } : {}),
-      ...(a.atk !== undefined ? { atk: a.atk } : {}),
-      ...(a.health !== undefined ? { health: a.health } : {}),
-      ...(a.actionSource ? { source: a.actionSource } : {}),
-      ...(a.autoCast ? { autoCast: true } : {}),
-      ...(a.created ? { created: true } : {}),
-      ...(a.creatorName ? { creatorName: a.creatorName } : {}),
-      ...(a.logTime ? { logTime: a.logTime } : {}),
-      ...(a.observedAt ? { observedAt: a.observedAt } : {}),
-      ...(a.stateBefore ? { stateBefore: a.stateBefore } : {}),
-    }));
+    return actions.map((a) => {
+      const trustedName = trustedCardName(a.cardId);
+      const targetKind = a.targetKind;
+      const trustedTarget = targetKind && targetKind !== 'hero' && !/^HERO_/i.test(a.targetCardId ?? '') ? trustedCardName(a.targetCardId) : undefined;
+      const creatorToken = a.creatorName ? resolveTrustedCardToken(a.creatorName) : null;
+      const creatorName = creatorToken && creatorToken.name === a.creatorName ? creatorToken.name : undefined;
+      const stateBefore = a.stateBefore ? sanitizeVisibleState(a.stateBefore) : undefined;
+      return {
+        seq: a.seq,
+        turn: a.turn,
+        who: a.who,
+        kind: a.kind,
+        ...(a.entityId !== undefined ? { entityId: a.entityId } : {}),
+        ...(a.cardId ? { cardId: a.cardId } : {}),
+        ...(trustedName ? { cardName: trustedName } : {}),
+        ...(a.targetEntityId !== undefined ? { targetEntityId: a.targetEntityId } : {}),
+        ...(a.targetCardId ? { targetCardId: a.targetCardId } : {}),
+        ...(trustedTarget ? { targetName: trustedTarget } : {}),
+        ...(targetKind ? { targetKind } : {}),
+        ...(a.cost !== undefined ? { cost: a.cost } : {}),
+        ...(a.atk !== undefined ? { atk: a.atk } : {}),
+        ...(a.health !== undefined ? { health: a.health } : {}),
+        ...(a.actionSource ? { source: a.actionSource } : {}),
+        ...(a.autoCast ? { autoCast: true } : {}),
+        ...(a.created ? { created: true } : {}),
+        ...(creatorName ? { creatorName } : {}),
+        ...(a.logTime ? { logTime: a.logTime } : {}),
+        ...(a.observedAt ? { observedAt: a.observedAt } : {}),
+        ...(stateBefore ? { stateBefore } : {}),
+      };
+    });
   }
 }
 
@@ -2079,11 +2387,11 @@ export function visibleStateFromGame(s: GameSnapshot): VisibleState {
   const minionView = (m: GameSnapshot['me']['minions'][number]): VisibleMinionState => ({
     id: m.id,
     cardId: m.cardId,
-    name: m.name || cardName(m.cardId) || '',
+    name: trustedCardName(m.cardId) || '',
     atk: m.atk,
     health: m.health,
     ...(m.taunt ? { taunt: true } : {}),
-    ...(m.canAttack ? { canAttack: true } : {}),
+    canAttack: m.canAttack !== false,
     ...(m.stealth ? { stealth: true } : {}),
   });
   return {
@@ -2098,10 +2406,10 @@ export function visibleStateFromGame(s: GameSnapshot): VisibleState {
     oppArmor: s.opponent.armor,
     myHeroAttack: Math.max(s.me.heroAttack, s.me.weapon?.atk ?? 0),
     myHeroCanAttack: Math.max(s.me.heroAttack, s.me.weapon?.atk ?? 0) > 0,
-    myHand: (s.me.handCards ?? []).map((c) => ({
+    myHand: (s.me.handCards ?? []).filter((c) => c && typeof c === 'object').map((c) => ({
       id: c.id,
       cardId: c.cardId,
-      name: c.name || cardName(c.cardId) || '',
+      name: trustedCardName(c.cardId) || '',
       cost: c.cost,
       ...(c.created ? { created: true } : {}),
     })),

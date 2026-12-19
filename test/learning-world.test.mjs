@@ -50,7 +50,7 @@ const SNAP_DANGER = snap(
 );
 
 const SCOPE = {
-  profileKey: 'local:1', mode: 'GT_RANKED:FT_STANDARD', deckFingerprint: 'deckA', oppClass: '战士', versionKey: 'hs-1',
+  profileKey: 'local-user', mode: 'GT_RANKED:FT_STANDARD', deckFingerprint: 'deckA', myClass: '圣骑士', oppClass: '战士', versionKey: 'hs-1',
 };
 const SETTINGS = normalizeLearningSettings({ enabled: true, minGames: 5, minShare: 0.70, minStrategyGames: 10, keepGames: 200 });
 
@@ -98,7 +98,7 @@ test('同场面三画像：空画像=旧输出；4/5 达标出现真实数字并
 
   // 空画像：不加载任何学习上下文 → 输出与旧版逐字一致
   const noData = emptyLearningData();
-  const scope1 = { ...SCOPE, profileKey: 'local:1' };
+  const scope1 = { ...SCOPE };
   const ctxEmpty = buildLearningAdviceContext(noData, SETTINGS, scope1, visibleStateFromSnapshot(SNAP_TRADE));
   assert.deepEqual(ctxEmpty.notes, []);
   const withEmpty = briefAdvice(SNAP_TRADE, { learning: ctxEmpty });
@@ -274,7 +274,7 @@ test('资源偏好接线：commit 时可行资源牌前置，hold 时资源牌�
 
   // 4/5 hold
   const holdData = dataWithResource(SNAP_RESOURCE, 'hold');
-  holdData.facts[4] = { ...holdData.facts[4], actions: [{ ...holdData.facts[4].actions[0], kind: 'play', cardId: 'CS2_024', cardName: '寒冰箭', entityId: 2 }] };
+  holdData.facts[4] = { ...holdData.facts[4], actions: [{ ...holdData.facts[4].actions[0], kind: 'play', cardId: 'CS2_024', cardName: '寒冰箭', entityId: 2, source: 'player_hand' }] };
   const ctxHold = buildLearningAdviceContext(holdData, SETTINGS, SCOPE, visibleStateFromSnapshot(SNAP_RESOURCE));
   assert.match(ctxHold.notes[0], /你近 5 局类似局面有 4 局保留资源牌（80%）/);
   const withHold = briefAdvice(SNAP_RESOURCE, { learning: ctxHold });
@@ -289,7 +289,7 @@ test('资源偏好接线：commit 时可行资源牌前置，hold 时资源牌�
     side({ isLocal: false, heroClass: '战士', health: 20 }),
   );
   const onlyData = dataWithResource(onlyRes, 'hold');
-  onlyData.facts[4] = { ...onlyData.facts[4], actions: [{ ...onlyData.facts[4].actions[0], kind: 'play', cardId: 'CS2_024', cardName: '寒冰箭', entityId: 2 }] };
+  onlyData.facts[4] = { ...onlyData.facts[4], actions: [{ ...onlyData.facts[4].actions[0], kind: 'play', cardId: 'CS2_024', cardName: '寒冰箭', entityId: 2, source: 'player_hand' }] };
   const ctxOnlyHold = buildLearningAdviceContext(onlyData, SETTINGS, SCOPE, visibleStateFromSnapshot(onlyRes));
   const onlyHold = briefAdvice(onlyRes, { learning: ctxOnlyHold });
   assert.equal(onlyHold.kind, 'hold');
@@ -332,7 +332,7 @@ test('资源偏好接线：commit 时可行资源牌前置，hold 时资源牌�
     10,
   );
   const lethalData = dataWithResource(lethalRes, 'hold');
-  lethalData.facts[4] = { ...lethalData.facts[4], actions: [{ ...lethalData.facts[4].actions[0], kind: 'play', cardId: 'CS2_024', cardName: '寒冰箭', entityId: 2 }] };
+  lethalData.facts[4] = { ...lethalData.facts[4], actions: [{ ...lethalData.facts[4].actions[0], kind: 'play', cardId: 'CS2_024', cardName: '寒冰箭', entityId: 2, source: 'player_hand' }] };
   const ctxLethalRes = buildLearningAdviceContext(lethalData, SETTINGS, SCOPE, visibleStateFromSnapshot(lethalRes));
   const lethalWithRes = briefAdvice(lethalRes, { learning: ctxLethalRes });
   assert.equal(lethalWithRes.kind, 'lethal');
@@ -364,7 +364,7 @@ const STORE_EVENTS = [
   },
   {
     type: 'desktop-pet.self', ts: '2026-12-19T15:33:54.824+08:00', source: 'desktop-pet', senderKey: 'desktop-pet.self',
-    cursor: 119538, contextDelivery: 'archive-only', meta: { kind: 'say', beats: [{ text: '投身战争 满 9 费砸出去' }] },
+    cursor: 119538, contextDelivery: 'archive-only', meta: { kind: 'say', beats: [{ text: '投身战争 满 9 费砸出去：9/9 带圣盾。让它去撞 6/6 的钢铁魔像，盾挡反伤、魔像直接没了；时序幼龙 再打脸 3 点，他就剩 4 血。' }] },
     text: '投身战争 满 9 费砸出去：9/9 带圣盾。让它去撞 6/6 的钢铁魔像，盾挡反伤、魔像直接没了；时序幼龙 再打脸 3 点，他就剩 4 血。',
   },
   { type: 'desktop-pet.self', ts: '2026-12-19T15:33:55.000+08:00', source: 'desktop-pet', cursor: 119540, meta: { kind: 'activity', steps: ['end_turn'] }, text: '做了:end_turn' },
@@ -372,6 +372,9 @@ const STORE_EVENTS = [
 
 function attachHost(world, events = STORE_EVENTS, storeOverrides = {}) {
   const pushed = [];
+  const instanceEvents = events.map((e) => e && e.type === 'hearthstone.turn' && e.meta && !('hearthstoneTurnInstance' in e.meta)
+    ? { ...e, meta: { ...e.meta, hearthstoneTurnInstance: world.turnInstanceId } }
+    : e);
   world.host = {
     log: { info: () => {}, warn: () => {}, error: () => {} },
     pushEvent: async (ev) => {
@@ -382,7 +385,7 @@ function attachHost(world, events = STORE_EVENTS, storeOverrides = {}) {
       pushed.push({ kind: 'deferred', type: ev.type, senderKey: ev.senderKey, trigger: opts?.trigger, spec: ev });
     },
     store: {
-      range: (q) => events.filter((e) => !q.source || e.source === q.source),
+      range: (q) => instanceEvents.filter((e) => !q.source || e.source === q.source),
       get: () => undefined,
       latestCursor: () => 119550,
       around: () => [],
@@ -679,7 +682,7 @@ test('事件库按当前对局时间窗隔离：连续两局同回合号不串�
       return `${m[1]} ${String(hh).padStart(2, '0')}:${m[3]}:${m[4]} ${m[5]}`;
     });
     const mkTurn = (ts, cursor, text) => ({ type: 'hearthstone.turn', source: 'hearthstone', senderKey: 'hearthstone.turn:16', cursor, ts, contextDelivery: 'deliver', meta: {}, text });
-    const mkSay = (ts, cursor, text) => ({ type: 'desktop-pet.self', source: 'desktop-pet', senderKey: 'desktop-pet.self', cursor, ts, meta: { kind: 'say', beats: [{ text: 'say' }] }, text });
+    const mkSay = (ts, cursor, text) => ({ type: 'desktop-pet.self', source: 'desktop-pet', senderKey: 'desktop-pet.self', cursor, ts, meta: { kind: 'say', beats: [{ text }] }, text });
     const events = [
       // 上一局（14:33，同回合号 16）
       mkTurn('2026-12-19T14:33:49.114+08:00', 4001, '第 16 回合,轮到我。\n建议:按费打:火球术(4费 伤害6)'),
@@ -785,9 +788,9 @@ test('World 隐私：仅本实例可信 desktop-pet.self say 落盘；普通消�
     const { world } = makeWorld(dir);
     const secret = 'PRIVACY_MARKER_8c1d';
     const goodSay = {
-      type: 'desktop-pet.self', source: 'desktop-pet', senderKey: 'desktop-pet.self', cursor: 9002, run: 'runA',
+      type: 'desktop-pet.self', source: 'desktop-pet', senderKey: 'desktop-pet.self', cursor: 9002,
       ts: '2026-12-19T15:33:54.824+08:00', origin: 'external', contextDelivery: 'archive-only',
-      meta: { kind: 'say', beats: [{ text: '投身战争 满 9 费砸出去' }] },
+      meta: { kind: 'say', beats: [{ text: `投身战争 满 9 费砸出去：让它去撞 6/6 的钢铁魔像。${secret} 时序幼龙再打脸 3 点` }] },
       text: `投身战争 满 9 费砸出去：让它去撞 6/6 的钢铁魔像。${secret} 时序幼龙再打脸 3 点`,
     };
     const events = [
@@ -863,15 +866,15 @@ test('竞技场卡组指纹隔离：竞技场只跟 arenaDeck，无则 unknown�
     const { world } = makeWorld(dir);
     world.myDecks = { activeId: 'd1', decks: [{ id: 'd1', code: 'IMPORTED_CONSTRUCTED_CODE', name: '测试', heroClass: '战士', deck: {}, savedAt: '' }] };
     world.arenaDeck = ['CS2_029', 'CS2_024', 'CS2_023'];
-    const arenaSnap = { meta: { gameType: 'GT_ARENA', formatType: '' }, opponent: { heroClass: '战士' } };
+    const arenaSnap = { meta: { gameType: 'GT_ARENA', formatType: '' }, me: { heroClass: '法师' }, opponent: { heroClass: '战士' } };
     const arenaScope = world.learningScope(arenaSnap);
     assert.equal(arenaScope.deckFingerprint, shortHash('CS2_029,CS2_024,CS2_023', 16));
     assert.notEqual(arenaScope.deckFingerprint, shortHash('IMPORTED_CONSTRUCTED_CODE', 16));
     world.arenaDeck = [];
     assert.equal(world.learningScope(arenaSnap).deckFingerprint, 'unknown', '竞技场无 arenaDeck 时 unknown，不用导入码');
-    const rankedSnap = { meta: { gameType: 'GT_RANKED', formatType: 'FT_STANDARD' }, opponent: { heroClass: '战士' } };
+    const rankedSnap = { meta: { gameType: 'GT_RANKED', formatType: 'FT_STANDARD' }, me: { heroClass: '法师' }, opponent: { heroClass: '战士' } };
     assert.equal(world.learningScope(rankedSnap).deckFingerprint, shortHash('IMPORTED_CONSTRUCTED_CODE', 16));
-    const unknownSnap = { meta: { gameType: 'UNKNOWN', formatType: '' }, opponent: { heroClass: '战士' } };
+    const unknownSnap = { meta: { gameType: 'UNKNOWN', formatType: '' }, me: { heroClass: '法师' }, opponent: { heroClass: '战士' } };
     assert.equal(world.learningScope(unknownSnap).deckFingerprint, 'unknown');
     // 同一用户不同座位同桶（profileKey 用稳定本地用户键，不含 local:1/2）
     assert.equal(arenaScope.profileKey, 'local-user');
@@ -1224,6 +1227,296 @@ test('交易偏好 clear 选牌一致：多笔可行交换时 brief 与 advise.l
   assert.equal((full.learningLead ?? '').includes(expected.text), true, 'advise.learningLead 应指向同一笔交换');
   assert.match(brief.text, /按你的习惯/);
   assert.match(full.learningLead ?? '', /按你的习惯/);
+});
+
+test('三轮隐私：Power.log 原始实体名/玩家昵称里的标记不进入学习事实/建议/落盘，store turn 需本实例且不授权旧 run', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'hs-learn-priv3-'));
+  try {
+    const { world } = makeWorld(dir);
+    const marker = 'RAW_SECRET_NAME_3f9c';
+    const lines = REPLAY_LINES.map((l) => l
+      .replaceAll('对手甲#1111', `${marker}#1111`)
+      .replaceAll('对手甲', marker)
+      .replaceAll('entityName=钢铁魔像', `entityName=${marker}`)
+      .replaceAll('entityName=坚韧的托雷斯', `entityName=${marker}`));
+    attachHost(world, []);
+    world.onLines(lines, false);
+    await world.chain;
+    const data = world.learning.snapshotData();
+    assert.equal(data.facts.length, 1);
+    assert.equal(JSON.stringify(data).includes(marker), false, '学习数据不得出现任何 raw 实体名/玩家标记');
+    const file = readFileSync(join(dir, 'hearthstone-learning', 'learning.json'), 'utf8');
+    assert.equal(file.includes(marker), false, '落盘 learning.json 不得出现合成标记');
+    assert.equal(existsSync(join(dir, 'hearthstone-learning', 'barrier.json')), false);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+
+  // store turn 缺少/错误 hearthstoneTurnInstance 直接跳过，且不能授权同 run 的旧播报
+  const dir2 = mkdtempSync(join(tmpdir(), 'hs-learn-instance-'));
+  try {
+    const { world } = makeWorld(dir2);
+    const turnText = STORE_EVENTS[0].text;
+    const sayFull = sayTextWithFull('投身战争 满 9 费砸出去');
+    const events = [
+      { type: 'hearthstone.turn', source: 'hearthstone', senderKey: 'hearthstone.turn:16', cursor: 7001, run: 'runOld', ts: '2026-12-19T15:33:49.114+08:00', contextDelivery: 'deliver', meta: { hearthstoneTurnInstance: 'stale-instance' }, text: turnText },
+      { ...sayFull, cursor: 7002, run: 'runOld', ts: '2026-12-19T15:33:54.824+08:00' },
+    ];
+    attachHost(world, events);
+    world.onLines(REPLAY_LINES, false);
+    await world.chain;
+    const data = world.learning.snapshotData();
+    assert.equal(data.suggestions.filter((s) => s.source === 'extension').length, 0, '错 instance 的 turn 不得记扩展建议');
+    assert.equal(data.suggestions.filter((s) => s.source === 'speech').length, 0, '错 instance turn 不得授权其 run 的播报');
+  } finally { rmSync(dir2, { recursive: true, force: true }); }
+
+  // turn 属于本实例但带一个本实例 live 未确认的 run：turn 可记，但该 run 的 say 不得被它授权
+  const dir3 = mkdtempSync(join(tmpdir(), 'hs-learn-instance2-'));
+  try {
+    const { world } = makeWorld(dir3);
+    const events = [
+      { type: 'hearthstone.turn', source: 'hearthstone', senderKey: 'hearthstone.turn:16', cursor: 7101, run: 'runArchive', ts: '2026-12-19T15:33:49.114+08:00', contextDelivery: 'deliver', meta: { hearthstoneTurnInstance: world.turnInstanceId }, text: STORE_EVENTS[0].text },
+      { ...sayTextWithFull('投身战争 满 9 费砸出去'), cursor: 7102, run: 'runArchive', ts: '2026-12-19T15:33:54.824+08:00' },
+    ];
+    attachHost(world, events);
+    world.onLines(REPLAY_LINES, false);
+    await world.chain;
+    const data = world.learning.snapshotData();
+    assert.equal(data.suggestions.filter((s) => s.source === 'extension').length, 1, '本实例 turn 正常记扩展建议');
+    assert.equal(data.suggestions.filter((s) => s.source === 'speech').length, 0, '归档/存储 turn 的 run 不得授权桌面播报');
+  } finally { rmSync(dir3, { recursive: true, force: true }); }
+});
+
+function sayTextWithFull(text) {
+  return {
+    type: 'desktop-pet.self', source: 'desktop-pet', senderKey: 'desktop-pet.self', origin: 'external', contextDelivery: 'archive-only',
+    meta: { kind: 'say', beats: [{ text }] }, text,
+  };
+}
+
+test('三轮暂停跳过屏障：暂停局结束→恢复/重启 initial 与非 initial 均 0 事实；新开局可学；局中暂停恢复同样零事实', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'hs-learn-skip-'));
+  try {
+    const { world: w1, cfg } = makeWorld(dir);
+    attachHost(w1, []);
+    cfg.learningEnabled = false;
+    w1.onLines(REPLAY_LINES, false);
+    await w1.chain;
+    assert.equal(w1.learning.status().totalFacts, 0);
+    assert.equal(existsSync(join(dir, 'hearthstone-learning', 'learning.json')), false, '暂停期间不写 learning.json');
+    assert.equal(existsSync(join(dir, 'hearthstone-learning', 'barrier.json')), true, '暂停局写入仅哈希的跳过屏障');
+    assert.equal(readFileSync(join(dir, 'hearthstone-learning', 'barrier.json'), 'utf8').includes('对手甲'), false);
+
+    // 恢复后重启：initial 与非 initial 回放同一暂停局都必须是 0 事实
+    for (const initial of [false, true]) {
+      const { world: w2 } = makeWorld(dir);
+      attachHost(w2, []);
+      w2.onLines(REPLAY_LINES, initial);
+      await w2.chain;
+      assert.equal(w2.learning.status().totalFacts, 0, `暂停局重启 initial=${initial} 不得复活/写不可学事实`);
+      assert.equal(w2.learning.snapshotData().facts.length, 0);
+    }
+
+    // 恢复后新开局（不同 CREATE_GAME 时间戳）正常学习
+    const { world: w3 } = makeWorld(dir);
+    attachHost(w3, []);
+    const shifted = shiftHour(REPLAY_LINES);
+    w3.onLines(shifted, false);
+    await w3.chain;
+    assert.equal(w3.learning.status().totalFacts, 1);
+    assert.equal(w3.learning.status().eligibleGames, 1);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+
+  // 局中暂停→恢复→结束→重启：整局仍零事实
+  const dir2 = mkdtempSync(join(tmpdir(), 'hs-learn-skip-mid-'));
+  try {
+    const { world: w1, cfg } = makeWorld(dir2);
+    attachHost(w1, []);
+    const cut = REPLAY_LINES.findIndex((l) => l.includes('tag=TURN value=17'));
+    w1.onLines(REPLAY_LINES.slice(0, cut), false);
+    await w1.chain;
+    await w1.panelInvoke('main', 'learning', [false]);
+    await w1.panelInvoke('main', 'learning', [true]);
+    w1.onLines(REPLAY_LINES.slice(cut), false);
+    await w1.chain;
+    assert.equal(w1.learning.status().totalFacts, 0);
+    const { world: w2 } = makeWorld(dir2);
+    attachHost(w2, []);
+    for (const initial of [false, true]) {
+      w2.onLines(REPLAY_LINES, initial);
+      await w2.chain;
+      assert.equal(w2.learning.status().totalFacts, 0, `局中暂停局 initial=${initial} 重启仍应零事实`);
+    }
+  } finally { rmSync(dir2, { recursive: true, force: true }); }
+});
+
+function shiftHour(lines) {
+  return lines.map((l) => {
+    const m = /^([A-Z]) (\d{2}):(\d{2}):(\d{2}(?:\.\d+)?) (.*)$/.exec(l);
+    if (!m) return l;
+    const hh = (Number(m[2]) + 1) % 24;
+    return `${m[1]} ${String(hh).padStart(2, '0')}:${m[3]}:${m[4]} ${m[5]}`;
+  });
+}
+
+test('三轮局键：仅 CREATE_GAME 就清空当前局，后续完整局（含重启补报）零事实；新开局可学', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'hs-learn-early-clear-'));
+  try {
+    const { world } = makeWorld(dir);
+    attachHost(world, []);
+    const gameTypeIdx = REPLAY_LINES.findIndex((l) => l.includes('GameType=GT_RANKED'));
+    const early = REPLAY_LINES.slice(0, gameTypeIdx + 1);
+    world.onLines(early, false);
+    await world.chain;
+    assert.equal(world.parser.inGame, true);
+    const earlyId = world.currentLearningGameId();
+    assert.ok(earlyId);
+    const tool = world.tools().find((t) => t.name === 'hearthstone_learning');
+    await tool.handler({ action: 'clear', confirm: true }, { log: console });
+    const done = (await tool.handler({ action: 'clear', confirm: true }, { log: console })).text;
+    assert.match(done, /已清空/);
+    assert.ok(world.learning.snapshotData().clearedIds.includes(earlyId));
+    // 继续同一局到结束（英雄/先手/起手之后才到）→ 屏障必须命中同一 gameId
+    world.onLines(REPLAY_LINES.slice(gameTypeIdx + 1), false);
+    await world.chain;
+    assert.equal(world.learning.status().totalFacts, 0, 'CREATE_GAME 即清空，完整局不得写入');
+    // 重启非 initial / initial 回放同一局也零事实
+    for (const initial of [false, true]) {
+      const { world: w2 } = makeWorld(dir);
+      attachHost(w2, []);
+      w2.onLines(REPLAY_LINES, initial);
+      await w2.chain;
+      assert.equal(w2.learning.status().totalFacts, 0, `重启 initial=${initial} 同一局不得复活`);
+    }
+    // 同日志后续新开局（不同 CREATE_GAME 时间戳）正常可学
+    const { world: w3 } = makeWorld(dir);
+    attachHost(w3, []);
+    w3.onLines(shiftHour(REPLAY_LINES), false);
+    await w3.chain;
+    assert.equal(w3.learning.status().totalFacts, 1);
+    assert.equal(w3.learning.status().eligibleGames, 1);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('三轮路由：真实事件流 T6→CREATE_GAME 到 T14 同英雄判 RECOVERED_PARTIAL；换英雄同 T1 新局判 FULL', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'hs-learn-router-'));
+  try {
+    const t14 = REPLAY_LINES.findIndex((l) => l.includes('tag=TURN value=14'));
+    const first6 = REPLAY_LINES.slice(0, t14);
+    const reconnectBatch = REPLAY_LINES.slice(0, t14 + 1);
+    const { world } = makeWorld(dir);
+    attachHost(world, []);
+    world.onLines(first6, false);
+    assert.equal(world.router.state, 'ACTIVE_CONSTRUCTED');
+    world.onLines(reconnectBatch, false);
+    assert.equal(world.router.context.recovery.syncStatus, 'RECOVERED_PARTIAL');
+    assert.equal(world.router.context.recovery.recoveryReason, 'IN_PROCESS_RECONNECT');
+    assert.ok(world.router.context.recovery.historyGaps.some((g) => /第 6 回合|断线/.test(g)));
+    assert.equal(world.router.state, 'ACTIVE_CONSTRUCTED');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+
+  const dir2 = mkdtempSync(join(tmpdir(), 'hs-learn-router-new-'));
+  try {
+    const t14 = REPLAY_LINES.findIndex((l) => l.includes('tag=TURN value=14'));
+    const first6 = REPLAY_LINES.slice(0, t14);
+    const newGameLines = REPLAY_LINES.slice(0, t14 + 1).map((l) => l.replaceAll('HERO_04', 'HERO_02'));
+    const { world } = makeWorld(dir2);
+    attachHost(world, []);
+    world.onLines(first6, false);
+    world.onLines(newGameLines, false);
+    assert.equal(world.router.context.recovery.syncStatus, 'FULL');
+    assert.equal(world.router.context.recovery.recoveryReason, 'NONE');
+    assert.equal(world.router.state, 'ACTIVE_CONSTRUCTED');
+  } finally { rmSync(dir2, { recursive: true, force: true }); }
+});
+
+test('三轮自动身份 default 不可学；显式 localPlayerId 或按手牌检测可正常学', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'hs-learn-auto-'));
+  try {
+    const { world, cfg } = makeWorld(dir);
+    cfg.localPlayerId = 'auto';
+    attachHost(world, []);
+    world.onLines(REPLAY_LINES, false);
+    await world.chain;
+    // fixture 有可见手牌会按手牌识别为 hand；构造成无本地手牌的日志验证 default
+    const p = new PowerLogParser(() => '2026-12-19T21:00:10+08:00');
+    p.setLocalPlayerId(null);
+    const mini = [
+      'D 21:00:00.0000000 GameState.DebugPrintPower() - CREATE_GAME',
+      'D 21:00:00.0000000 GameState.DebugPrintGame() - GameType=GT_RANKED',
+      'D 21:00:00.0000000 GameState.DebugPrintGame() - FormatType=FT_STANDARD',
+      'D 21:00:00.0000000 GameState.DebugPrintPower() - Player EntityID=2 PlayerID=1',
+      'D 21:00:00.0000000 GameState.DebugPrintPower() - Player EntityID=3 PlayerID=2',
+      'D 21:00:00.0000000 GameState.DebugPrintPower() - GameEntity EntityID=1',
+      'D 21:00:00.0000000 GameState.DebugPrintPower() -     tag=STATE value=RUNNING',
+      'D 21:00:00.0000000 GameState.DebugPrintPower() -     tag=TURN value=1',
+      'D 21:00:00.0000000 GameState.DebugPrintPower() -     tag=CURRENT_PLAYER value=1',
+      'D 21:00:00.1000000 GameState.DebugPrintPower() - FULL_ENTITY - Creating ID=68 CardID=HERO_01w',
+      'D 21:00:00.1000000 GameState.DebugPrintPower() -     tag=CARDTYPE value=HERO',
+      'D 21:00:00.1000000 GameState.DebugPrintPower() -     tag=CLASS value=WARRIOR',
+      'D 21:00:00.1000000 GameState.DebugPrintPower() -     tag=CONTROLLER value=1',
+      'D 21:00:00.1000000 GameState.DebugPrintPower() - FULL_ENTITY - Creating ID=70 CardID=HERO_04',
+      'D 21:00:00.1000000 GameState.DebugPrintPower() -     tag=CARDTYPE value=HERO',
+      'D 21:00:00.1000000 GameState.DebugPrintPower() -     tag=CLASS value=PALADIN',
+      'D 21:00:00.1000000 GameState.DebugPrintPower() -     tag=CONTROLLER value=2',
+      'D 21:00:00.2000000 GameState.DebugPrintPower() - TAG_CHANGE Entity=2 tag=PLAYSTATE value=LOST',
+      'D 21:00:00.2000000 GameState.DebugPrintPower() - TAG_CHANGE Entity=3 tag=PLAYSTATE value=WON',
+      'D 21:00:00.3000000 GameState.DebugPrintPower() - TAG_CHANGE Entity=GameEntity tag=STEP value=FINAL_GAMEOVER',
+      'D 21:00:00.3000000 GameState.DebugPrintPower() - TAG_CHANGE Entity=GameEntity tag=STATE value=COMPLETE',
+    ];
+    // 用无手牌的日志验证：自动身份仍 default → identity_unresolved
+    const dir2 = mkdtempSync(join(tmpdir(), 'hs-learn-auto2-'));
+    try {
+      const { world: w2, cfg: cfg2 } = makeWorld(dir2);
+      cfg2.localPlayerId = 'auto';
+      attachHost(w2, []);
+      w2.onLines(mini, false);
+      await w2.chain;
+      const d = w2.learning.snapshotData();
+      assert.equal(d.facts.length, 1);
+      assert.equal(d.facts[0].eligible, false);
+      assert.equal(d.facts[0].excludedReason, 'identity_unresolved');
+      assert.equal(w2.learning.status().eligibleGames, 0);
+      // 显式 localPlayerId 1 后同样日志可学
+      const dir3 = mkdtempSync(join(tmpdir(), 'hs-learn-auto3-'));
+      try {
+        const { world: w3, cfg: cfg3 } = makeWorld(dir3);
+        cfg3.localPlayerId = '1';
+        attachHost(w3, []);
+        w3.onLines(mini, false);
+        await w3.chain;
+        const d3 = w3.learning.snapshotData();
+        assert.equal(d3.facts.length, 1);
+        assert.equal(d3.facts[0].eligible, true);
+        assert.equal(w3.learning.status().eligibleGames, 1);
+      } finally { rmSync(dir3, { recursive: true, force: true }); }
+    } finally { rmSync(dir2, { recursive: true, force: true }); }
+    assert.equal(world.learning.status().totalFacts, 1, '按可见手牌识别为 hand 时正常学习');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('三轮全耗尽无墙不称嘲讽：visible state 保留 canAttack:false；face 偏好文本区分无攻击力与有嘲讽', () => {
+  // parser 可见状态保留 canAttack:false
+  const base = SNAP_TRADE;
+  const exhausted = {
+    ...base,
+    me: { ...base.me, minions: base.me.minions.map((m) => ({ ...m, canAttack: false })), heroAttack: 0, weapon: null },
+    opponent: { ...base.opponent, minions: base.opponent.minions.map((m) => ({ ...m, taunt: false })) },
+  };
+  const vs = visibleStateFromSnapshot(exhausted);
+  assert.equal(vs.myBoard[0].canAttack, false);
+  // 用全可用场面建 face 偏好上下文（scenarioKey 同血缘），再喂全耗尽快照
+  const faceData = dataWith(base, 'face', 5);
+  faceData.facts[4] = { ...faceData.facts[4], actions: [{ ...faceData.facts[4].actions[0], targetKind: 'minion', targetEntityId: 2 }] };
+  const ctx = buildLearningAdviceContext(faceData, SETTINGS, SCOPE, visibleStateFromSnapshot(base));
+  const briefNoTaunt = briefAdvice(exhausted, { learning: ctx });
+  assert.equal(briefNoTaunt.text.includes('对面有嘲讽'), false, '全耗尽且对手无嘲讽绝不能说对面有嘲讽挡脸');
+  assert.match(briefNoTaunt.text, /没有可用攻击力|无法主动打脸/);
+  const fullNoTaunt = advise(exhausted, { learning: ctx });
+  assert.equal((fullNoTaunt.learningLead ?? '').includes('对面有嘲讽'), false);
+  assert.match(fullNoTaunt.learningLead ?? '', /没有可用攻击力|无法主动打脸/);
+  // 对手真有嘲讽时才说嘲讽
+  const withTaunt = { ...base, me: { ...base.me, minions: base.me.minions.map((m) => ({ ...m, canAttack: false })) }, opponent: { ...base.opponent, minions: base.opponent.minions.map((m) => ({ ...m, taunt: true })) } };
+  const briefTaunt = briefAdvice(withTaunt, { learning: ctx });
+  assert.match(briefTaunt.text, /对面有嘲讽挡脸/);
 });
 
 test('解析播报方案不泄漏原文：只抽结构化牌名/动作/目标名', () => {

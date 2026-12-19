@@ -16,7 +16,7 @@ import {
 
 const settings = (o = {}) => normalizeLearningSettings({ enabled: true, minGames: 5, minShare: 0.70, minStrategyGames: 10, keepGames: 200, ...o });
 const scope = (o = {}) => ({
-  profileKey: 'local:2', mode: 'GT_RANKED:FT_STANDARD', deckFingerprint: 'deckA', oppClass: '战士', versionKey: 'hs-1', ...o,
+  profileKey: 'local:2', mode: 'GT_RANKED:FT_STANDARD', deckFingerprint: 'deckA', myClass: '圣骑士', oppClass: '战士', versionKey: 'hs-1', ...o,
 });
 
 const visible = (o = {}) => ({
@@ -332,9 +332,10 @@ const TURN_EVENT = {
   text: '第 16 回合,轮到我。\n建议:不过对面有 1 个嘲讽挡着(共 6 血),你的攻击得先过墙,按费打:坚韧的托雷斯(5费 3/4 嘲讽 圣盾)、剑龙骑术(3费 +2/+6 召唤),剩 1 费(没有更便宜的了)。',
   delivered: true,
 };
+const sayWith = (text, extra = {}) => ({ ...SAY_EVENT, ...extra, text, meta: { kind: 'say', beats: [{ text }] } });
 const SAY_EVENT = {
   type: 'desktop-pet.self', source: 'desktop-pet', senderKey: 'desktop-pet.self', cursor: 119538, ts: '2026-12-19T15:33:54.824+08:00',
-  meta: { kind: 'say', beats: [{ text: '投身战争 满 9 费砸出去' }] },
+  meta: { kind: 'say', beats: [{ text: '投身战争 满 9 费砸出去：9/9 带圣盾。让它去撞 6/6 的钢铁魔像，盾挡反伤、魔像直接没了；时序幼龙 再打脸 3 点，他就剩 4 血。' }] },
   text: '投身战争 满 9 费砸出去：9/9 带圣盾。让它去撞 6/6 的钢铁魔像，盾挡反伤、魔像直接没了；时序幼龙 再打脸 3 点，他就剩 4 血。',
 };
 
@@ -360,7 +361,7 @@ test('12-19 对照：spoken 建议=投身战争(id=49)，实际=托雷斯/机动
 });
 
 test('建议晚到：say 在动作之后 → late，不算先于操作', () => {
-  const lateSay = { ...SAY_EVENT, cursor: 119600, ts: '2026-12-19T15:34:05.000+08:00', text: '坚韧的托雷斯 现在打出去' };
+  const lateSay = sayWith('坚韧的托雷斯 现在打出去', { cursor: 119600, ts: '2026-12-19T15:34:05.000+08:00' });
   const out = correlateSuggestions({
     gameId: 'g-late', actions: SAMPLE_ACTIONS, turnStates: [{ turn: 16, state: T16STATE }],
     deliveredEvents: [TURN_EVENT], says: [lateSay],
@@ -375,10 +376,7 @@ test('建议晚到：say 在动作之后 → late，不算先于操作', () => {
 });
 
 test('建议部分一致：说两张实际只出一张 → partial', () => {
-  const say = {
-    ...SAY_EVENT, cursor: 119539,
-    text: '先打 坚韧的托雷斯，再打 飞龙机动，两张都下。',
-  };
+  const say = sayWith('先打 坚韧的托雷斯，再打 飞龙机动，两张都下。', { cursor: 119539 });
   const out = correlateSuggestions({
     gameId: 'g-partial', actions: SAMPLE_ACTIONS.slice(0, 1), turnStates: [{ turn: 16, state: T16STATE }],
     deliveredEvents: [TURN_EVENT], says: [say],
@@ -424,8 +422,8 @@ test('无回执：只有工具候选/只有 say 没有扩展送达 → spoken �
 });
 
 test('多条播报歧义 → unknown；无播报时扩展建议只作机械建议对照，不称已播报', () => {
-  const sayA = { ...SAY_EVENT, cursor: 119538, text: '投身战争 满 9 费砸出去' };
-  const sayB = { ...SAY_EVENT, cursor: 119539, text: '坚韧的托雷斯 先下' };
+  const sayA = sayWith('投身战争 满 9 费砸出去', { cursor: 119538 });
+  const sayB = sayWith('坚韧的托雷斯 先下', { cursor: 119539 });
   const amb = correlateSuggestions({
     gameId: 'g-amb', actions: SAMPLE_ACTIONS, turnStates: [{ turn: 16, state: T16STATE }],
     deliveredEvents: [TURN_EVENT], says: [sayA, sayB],
@@ -454,9 +452,7 @@ test('规则错误单独归档：费用不够/目标非法（直接校验）；�
     turn: 16, myMana: 3, myManaMax: 3, myHand: [{ id: 49, cardId: 'BE_142', name: '投身战争', cost: 9 }],
     myBoard: [], oppBoard: [{ id: 158, cardId: 'BE_561t', name: '钢铁魔像', atk: 6, health: 6 }],
   });
-  const say = {
-    ...SAY_EVENT, text: '投身战争 撞 不存在的怪物，满 9 费砸出去：9/9 带圣盾<PRIVATE_MARKER>',
-  };
+  const say = sayWith('投身战争 撞 不存在的怪物，满 9 费砸出去：9/9 带圣盾<PRIVATE_MARKER>');
   const out = correlateSuggestions({
     gameId: 'g-rules', actions: [], turnStates: [{ turn: 16, state }],
     deliveredEvents: [TURN_EVENT], says: [say],

@@ -15,7 +15,7 @@ import {
 
 const settings = (o = {}) => normalizeLearningSettings({ enabled: true, minGames: 5, minShare: 0.70, minStrategyGames: 10, keepGames: 200, ...o });
 const scope = (o = {}) => ({
-  profileKey: 'local-user', mode: 'GT_RANKED:FT_STANDARD', deckFingerprint: 'deckA', oppClass: '战士', versionKey: 'hs-1', ...o,
+  profileKey: 'local-user', mode: 'GT_RANKED:FT_STANDARD', deckFingerprint: 'deckA', myClass: '圣骑士', oppClass: '战士', versionKey: 'hs-1', ...o,
 });
 const visible = (o = {}) => ({
   turn: 16, isMyTurn: true, step: 'MAIN_ACTION',
@@ -44,9 +44,10 @@ const TURN_EVENT = {
 const SAY = {
   type: 'desktop-pet.self', source: 'desktop-pet', senderKey: 'desktop-pet.self', cursor: 119538, ts: '2026-12-19T15:33:54.824+08:00',
   origin: 'external', contextDelivery: 'archive-only',
-  meta: { kind: 'say', beats: [{ text: '投身战争 满 9 费砸出去' }] },
+  meta: { kind: 'say', beats: [{ text: '投身战争 满 9 费砸出去：9/9 带圣盾。让它去撞 6/6 的钢铁魔像，盾挡反伤、魔像直接没了；时序幼龙 再打脸 3 点，他就剩 4 血。' }] },
   text: '投身战争 满 9 费砸出去：9/9 带圣盾。让它去撞 6/6 的钢铁魔像，盾挡反伤、魔像直接没了；时序幼龙 再打脸 3 点，他就剩 4 血。',
 };
+const sayText = (text, extra = {}) => ({ ...SAY, ...extra, text, meta: { ...SAY.meta, beats: [{ text }] } });
 const baseInput = (o = {}) => ({
   gameId: 'g', actions: ACTIONS, turnStates: [{ turn: 16, state: T16STATE }],
   deliveredEvents: [TURN_EVENT], says: [SAY], ...o,
@@ -76,7 +77,7 @@ test('隐私白名单：普通消息/非 self/空 beats/internal/deliver 一律�
       { ...SAY, cursor: 103, origin: 'internal', text: `内部 ${secret}` },
       { ...SAY, cursor: 104, contextDelivery: 'deliver', text: `未完成投递 ${secret}` },
       // 可信播报，但「撞…的<私密标记>」不在当时可见场面 → 目标丢弃，不得写入任意原文
-      { ...SAY, cursor: 119539, text: `投身战争 满 9 费砸出去，撞 6/6 的${secret}` },
+      sayText(`投身战争 满 9 费砸出去，撞 6/6 的${secret}`, { cursor: 119539 }),
     ],
   });
   const speech = out.suggestions.filter((s) => s.source === 'speech');
@@ -104,8 +105,8 @@ test('外实例隔离：同窗口其他 run 的 desktop-pet.self say 不得关�
     ...baseInput({
       deliveredEvents: [{ ...TURN_EVENT, run: 'runA' }],
       says: [
-        { ...SAY, cursor: 119540, run: 'runB', text: '投身战争 满 9 费砸出去' },
-        { ...SAY, cursor: 119541, run: 'runC', text: '坚韧的托雷斯 打出去' },
+        sayText('投身战争 满 9 费砸出去', { cursor: 119540, run: 'runB' }),
+        sayText('坚韧的托雷斯 打出去', { cursor: 119541, run: 'runC' }),
       ],
       runs: ['runA'],
     }),
@@ -146,7 +147,7 @@ test('游标/时间矛盾不硬配；晚到含等号；换牌回合 0 保留且�
 
   // 晚到等号：say 时刻 == 首条我方动作时刻 → 不算 before
   const equal = correlateSuggestions(baseInput({
-    says: [{ ...SAY, ts: '2026-12-19T15:33:56.000+08:00', text: '坚韧的托雷斯 打出去' }],
+    says: [sayText('坚韧的托雷斯 打出去', { ts: '2026-12-19T15:33:56.000+08:00' })],
   }));
   const sp2 = equal.suggestions.find((s) => s.source === 'speech');
   assert.equal(sp2.association, 'late');
@@ -173,7 +174,7 @@ test('同名双持：播报只有名字且手牌有 ≥2 同名实体 → ambigu
   const dupState = visible({ myHand: [...HAND, { id: 64, cardId: 'BE_142', name: '投身战争', cost: 9 }] });
   const out = correlateSuggestions(baseInput({
     turnStates: [{ turn: 16, state: dupState }],
-    says: [{ ...SAY, text: '投身战争 满 9 费砸出去' }],
+    says: [sayText('投身战争 满 9 费砸出去')],
   }));
   const sp = out.suggestions.find((s) => s.source === 'speech');
   assert.ok(sp);
@@ -183,7 +184,7 @@ test('同名双持：播报只有名字且手牌有 ≥2 同名实体 → ambigu
 });
 
 test('顺序：计划两张实际倒序出牌 → partial 不是 match；打错目标不是 match；自动施放不算执行', () => {
-  const reverseSay = { ...SAY, text: '先打 坚韧的托雷斯，再打 飞龙机动。' };
+  const reverseSay = sayText('先打 坚韧的托雷斯，再打 飞龙机动。');
   const reverseActions = [
     { seq: 7, turn: 16, who: 'me', kind: 'play', entityId: 117, cardId: 'CATA_479', cardName: '飞龙机动', observedAt: '2026-12-19T15:33:56+08:00' },
     { seq: 8, turn: 16, who: 'me', kind: 'play', entityId: 59, cardId: 'EDR_258', cardName: '坚韧的托雷斯', observedAt: '2026-12-19T15:33:57+08:00' },
@@ -215,14 +216,14 @@ test('顺序：计划两张实际倒序出牌 → partial 不是 match；打错�
     { seq: 7, turn: 16, who: 'me', kind: 'play', entityId: 59, cardId: 'EDR_258', cardName: '坚韧的托雷斯', autoCast: true, source: 'auto_cast', observedAt: '2026-12-19T15:33:56+08:00' },
   ];
   const auto = correlateSuggestions(baseInput({
-    actions: autoActions, says: [{ ...SAY, text: '坚韧的托雷斯 打出去。' }],
+    actions: autoActions, says: [sayText('坚韧的托雷斯 打出去。')],
   }));
   const spAuto = auto.suggestions.find((s) => s.source === 'speech');
   assert.equal(spAuto.comparison.outcome, 'different', '自动施放不能让建议牌算已执行');
 });
 
 test('保留（hold）：主动打出被建议保留的牌=不同；未打/自动施放=一致；无具体牌名不编结论', () => {
-  const holdSay = { ...SAY, text: '留着 投身战争，别乱花。' };
+  const holdSay = sayText('留着 投身战争，别乱花。');
   const attackOnly = [{ seq: 7, turn: 16, who: 'me', kind: 'attack', entityId: 153, cardId: 'TIME_700t', cardName: '时序幼龙', targetEntityId: 158, targetKind: 'minion', targetName: '钢铁魔像', observedAt: '2026-12-19T15:33:56+08:00' }];
   const ok = correlateSuggestions(baseInput({ actions: attackOnly, says: [holdSay] }));
   const spOk = ok.suggestions.find((s) => s.source === 'speech');
@@ -237,7 +238,7 @@ test('保留（hold）：主动打出被建议保留的牌=不同；未打/自�
   const still = correlateSuggestions(baseInput({ actions: autoHold, says: [holdSay] }));
   assert.equal(still.suggestions.find((s) => s.source === 'speech').comparison.outcome, 'match', '自动施放不等于主动打出保留牌');
 
-  const vague = correlateSuggestions(baseInput({ actions: attackOnly, says: [{ ...SAY, text: '这回合先别乱花，留着。' }] }));
+  const vague = correlateSuggestions(baseInput({ actions: attackOnly, says: [sayText('这回合先别乱花，留着。')] }));
   const spVague = vague.suggestions.find((s) => s.source === 'speech');
   assert.equal(spVague.comparison.outcome, 'unknown', '只有 hold 没有具体牌名不编确定结论');
 });
