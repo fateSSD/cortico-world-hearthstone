@@ -819,6 +819,10 @@ export class PowerLogParser {
   private lastLogTime = '';
   /** 本局 CREATE_GAME 行自带的时间戳，用作稳定对局指纹的一部分。 */
   private createLogTs = '';
+  /** 日志内稳定会话标识（GAME_SEED；只参与 gameId 哈希，不写入事实）。 */
+  private gameSeed = '';
+  /** 外部日志来源的稳定日期/会话目录戳（由 world 按日志路径设置，非系统当日）。 */
+  private sessionStamp = '';
   /** 换牌窗口的起手牌实体（只记本地玩家、只记一次）。 */
   private mulliganOpening: { entityId: number; cardId: string; name: string; cost: number }[] | null = null;
   /** 换牌结束后每张起手牌是留还是换掉（按实体 ZONE 事实核验）。 */
@@ -896,6 +900,7 @@ export class PowerLogParser {
     this.gameMeta = { gameType: '', formatType: '', scenarioId: 0 };
     this.lastLogTime = '';
     this.createLogTs = '';
+    this.gameSeed = '';
     this.mulliganOpening = null;
     this.mulliganResolved = null;
     this.mulliganFirst = null;
@@ -1254,6 +1259,8 @@ export class PowerLogParser {
     const value = rawValue.trim();
     const before = entity.tags[rawName];
     entity.tags[rawName] = value;
+    // GAME_SEED 只作稳定会话/fingerprint 输入（同局重放一致），不进入事实文本
+    if (rawName === 'GAME_SEED' && value && !this.gameSeed) this.gameSeed = value;
     // 数字形式的 CURRENT_PLAYER=1 会重复出现（同一玩家再次轮到时实体 tag 值没变），
     // 必须在「值没变就返回」之前同步当前行动方/桶，否则 isMyTurn 会停在上一手。
     if (rawName === 'CURRENT_PLAYER' && value === '1') {
@@ -1712,10 +1719,27 @@ export class PowerLogParser {
    * （CREATE_GAME 时间戳 + 模式/赛制/场景 + 双方英雄 + 先手）。
    * 绝不依赖可选的起手捕获数量/列表或墙钟 now：同一局实时分批与重启补历史必须得到同一 gameId。
    */
+  /** 由 world 按当前日志文件来源设置稳定日期/会话戳（跨重启同一文件一致，不用系统当日）。 */
+  setSessionStamp(stamp: string): void {
+    this.sessionStamp = String(stamp ?? '').trim();
+  }
+
+  /** 是否已有稳定身份锚（日志日期/会话戳或 GAME_SEED）；有则最终 gameId 已不会随后续行改变。 */
+  identityAnchored(): boolean {
+    return Boolean(this.gameSeed || this.sessionStamp);
+  }
+
+  /** CREATE_GAME 当刻就已稳定的起始键（时间戳 + 日志日期/会话目录），用于早清空/暂停屏障别名。 */
+  startKey(): string {
+    return `${this.createLogTs || 'unknown'}|${this.sessionStamp}`;
+  }
+
+  /**
+   * 稳定对局键种子：CREATE_GAME 时间戳 + 日志日期/会话目录戳 + 日志内 GAME_SEED（若存在）。
+   * 不依赖系统当日/重启时刻/英雄/起手；跨日期同 HH:MM:SS 由日志来源/GAME_SEED 区分，同局重放一致。
+   */
   identitySeed(): string {
-    // 只用 CREATE_GAME 当刻就已确定的日志时间戳：之后才到的模式/英雄/先手/起手一律不参与，
-    // 局中任意时刻 clear/重启/补报才能得到同一 gameId。
-    return this.createLogTs || 'unknown';
+    return `${this.createLogTs || 'unknown'}|${this.sessionStamp}|${this.gameSeed}`;
   }
 
   /** 全量动作（供学习事实构建；不受 historySize 截断，按局保留上限 2000 条）。 */

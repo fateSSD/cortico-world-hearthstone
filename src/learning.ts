@@ -157,8 +157,10 @@ export interface StoredResult {
 
 export interface AdvicePlan {
   kind: 'lethal' | 'danger' | 'trade' | 'develop' | 'hold' | 'idle' | 'unknown';
-  cards: { name: string; cardId?: string; entityId?: number; ambiguous?: boolean }[];
+  cards: { name: string; cardId?: string; entityId?: number; ambiguous?: boolean; intent?: 'play' | 'hold' }[];
   actions: string[];
+  /** 无法把留/打意图唯一分到每张牌（混合歧义）→ 对照 unknown、费用校验保守跳过。 */
+  intentAmbiguous?: boolean;
   /** 播报里明确提到且当时可见场面确实存在的随从目标（实际卡名/实体/卡Id）；不匹配则丢弃。 */
   targetName?: string;
   targetEntityId?: number;
@@ -526,10 +528,14 @@ export function classifyDecisions(fact: StoredFact): DecisionSample[] {
     const pivot = affordable[0];
     const affordableTypes = new Set(affordable.map((x) => x.type));
     const affordableIds = new Set(affordable.map((x) => x.card.cardId).filter(Boolean));
-    // 只认明确的玩家主动出牌来源（player_hand / generated）；source 缺失或 unknown 不算 commit。
-    const played = actions.filter((a) =>
-      a.who === 'me' && a.turn === turn && (a.kind === 'play' || a.kind === 'weapon')
-      && (a.source === 'player_hand' || a.source === 'generated') && !a.autoCast);
+    const myActivePlays = actions.filter((a) =>
+      a.who === 'me' && a.turn === turn && (a.kind === 'play' || a.kind === 'weapon'));
+    // 来源不明（缺失/unknown/非法 zone）的主动出牌无法判断是否交出资源牌 → 保守跳过该回合样本，不推定 hold
+    const hasUnknownSourcePlay = myActivePlays.some((a) =>
+      !a.autoCast && a.source !== 'player_hand' && a.source !== 'generated' && a.source !== 'auto_cast');
+    if (hasUnknownSourcePlay) continue;
+    const played = myActivePlays.filter((a) =>
+      !a.autoCast && (a.source === 'player_hand' || a.source === 'generated'));
     const committed = played.some((a) => {
       if (a.cardId && affordableIds.has(a.cardId)) return true;
       if (affordable.some((x) => sameCardName(x.card.name, a.cardName))) return true;
@@ -979,17 +985,94 @@ export function isTrustedSpokenSay(s: {
  * 从真实播报文本抽结构化方案：只认当时可见手牌里的牌名/卡Id；目标必须能在当时可见场面找到对应随从，
  * 否则丢弃（任何任意原文/标记都不得落盘）。只保存结构化牌名/实体/卡Id/动作意图。
  */
+const SPOKEN_HOLD_RE = /保留|留着|留手|留牌|先留|留住|留|先不打|别打|不要打|别急着打|别急着|省着|攒着|先别|别乱花|留着清场|留着等/g;
+const SPOKEN_PLAY_RE = /打出|砸出去|丢出去|扔出去|拍出去|使用|换掉|解掉|清掉|撞|过墙|先打|再打|打(?!脸|头|出)|下(?!一)|出牌/g;
+
+function clauseSpans(src: string): { start: number; end: number }[] {
+  const out: { start: number; end: number }[] = [];
+  let start = 0;
+  const sep = /[，,。；;！？!?\n：:]/g;
+  let m: RegExpExecArray | null;
+  while ((m = sep.exec(src))) {
+    if (m.index > start) out.push({ start, end: m.index });
+    start = m.index + 1;
+  }
+  if (start < src.length) out.push({ start, end: src.length });
+  return out;
+}
+
+function clauseIntent(clause: string): { hold: boolean; play: boolean; holdRanges: [number, number][] } {
+  const holds: [number, number][] = [];
+  SPOKEN_HOLD_RE.lastIndex = 0;
+  let m: RegExpExecArray | null;
+  while ((m = SPOKEN_HOLD_RE.exec(clause))) holds.push([m.index, m.index + m[0].length]);
+  // 去掉 hold 短语后找 play，避免「不要打」里的「打」被当成打出意图
+  let cleaned = clause;
+  for (const [a, b] of holds) cleaned = cleaned.slice(0, a) + ' '.repeat(b - a) + cleaned.slice(b);
+  const play = new RegExp(SPOKEN_PLAY_RE.source).test(cleaned);
+  return { hold: holds.length > 0, play, holdRanges: holds };
+}
+
+function findSpokenTarget(src: string, visible?: { oppBoard?: readonly VisibleMinionState[]; myBoard?: readonly VisibleMinionState[] }) {
+  const boards = [...(visible?.oppBoard ?? []), ...(visible?.myBoard ?? [])]
+    .filter((m) => m && typeof m === 'object' && trustedCardName(m.cardId));
+  if (!boards.length) return null;
+  const byName = new Map<string, VisibleMinionState[]>();
+  for (const m of boards) {
+    const name = trustedCardName(m.cardId);
+    if (!name || name.length < 2) continue;
+    const list = byName.get(name) ?? [];
+    list.push(m);
+    byName.set(name, list);
+  }
+  const verbPositions: number[] = [];
+  const verbRe = /撞|攻击|打(?!脸|头)|换掉|解掉|清掉|过墙/g;
+  let vm: RegExpExecArray | null;
+  while ((vm = verbRe.exec(src))) verbPositions.push(vm.index);
+  if (!verbPositions.length) return null;
+  const hits: { name: string; pos: number; dist: number }[] = [];
+  for (const name of byName.keys()) {
+    let from = 0;
+    for (;;) {
+      const pos = src.indexOf(name, from);
+      if (pos < 0) break;
+      const dist = verbPositions.length
+        ? Math.min(...verbPositions.map((vp) => Math.abs(vp - pos)))
+        : 100000 + pos;
+      hits.push({ name, pos, dist });
+      from = pos + name.length;
+    }
+  }
+  if (!hits.length) return null;
+  hits.sort((a, b) => a.dist - b.dist || a.pos - b.pos);
+  const bestDist = hits[0].dist;
+  const bestNames = [...new Set(hits.filter((h) => h.dist === bestDist).map((h) => h.name))];
+  if (bestNames.length > 1) {
+    const first = byName.get(bestNames[0])![0];
+    return { targetName: bestNames[0], targetCardId: first.cardId, targetAmbiguous: true };
+  }
+  const name = bestNames[0];
+  const entities = byName.get(name)!;
+  const hit = entities[0];
+  if (entities.length > 1) {
+    return { targetName: name, targetCardId: hit.cardId, targetAmbiguous: true };
+  }
+  return { targetName: name, targetCardId: hit.cardId, targetEntityId: hit.id };
+}
+
 export function parseSpokenPlan(
   text: string,
   visibleHand: readonly VisibleHandCardState[],
   visible?: { oppBoard?: readonly VisibleMinionState[]; myBoard?: readonly VisibleMinionState[] },
 ): AdvicePlan {
   const src = String(text ?? '');
-  const cards: { name: string; cardId?: string; entityId?: number; ambiguous?: boolean }[] = [];
+  const cards: AdvicePlan['cards'] = [];
   const hand = [...visibleHand].filter((c) => c && typeof c === 'object' && c.cardId && !isCoinCardId(c.cardId) && trustedCardName(c.cardId));
   const seenNames = new Set<string>();
+  const clauses = clauseSpans(src);
+  const clauseOf = (pos: number) => clauses.find((c) => pos >= c.start && pos < c.end) ?? { start: 0, end: src.length };
   // 只信卡表规范名；按播报文本里首次出现位置排序（不再按名字长度降序）
-  const groups: { name: string; pos: number; matches: VisibleHandCardState[] }[] = [];
+  const groups: { name: string; pos: number; matches: VisibleHandCardState[]; clause: { start: number; end: number } }[] = [];
   for (const h of hand) {
     const display = trustedCardName(h.cardId) || '';
     if (!display || display.length < 2) continue;
@@ -1001,60 +1084,76 @@ export function parseSpokenPlan(
     groups.push({
       name: display,
       pos,
+      clause: clauseOf(pos),
       matches: hand.filter((x) => (trustedCardName(x.cardId) || '').replace(/\s+/g, '') === key),
     });
   }
   groups.sort((x, y) => x.pos - y.pos || y.name.length - x.name.length);
+
+  // 每个子句内出现的牌；同句同时含留/打且有 ≥2 张牌 → 无法把意图唯一分到每张牌（intentAmbiguous）
+  const cardsPerClause = new Map<string, number>();
   for (const g of groups) {
+    const k = `${g.clause.start}:${g.clause.end}`;
+    cardsPerClause.set(k, (cardsPerClause.get(k) ?? 0) + 1);
+  }
+  let intentAmbiguous = false;
+  for (const g of groups) {
+    const clauseText = src.slice(g.clause.start, g.clause.end);
+    const ci = clauseIntent(clauseText);
+    let intent: 'play' | 'hold' | undefined;
+    if (ci.hold && ci.play) {
+      if ((cardsPerClause.get(`${g.clause.start}:${g.clause.end}`) ?? 0) > 1) {
+        intentAmbiguous = true;
+        intent = undefined;
+      } else {
+        // 同一张牌同句同时出现留/打关键词：无法确定，按歧义处理
+        intentAmbiguous = true;
+        intent = undefined;
+      }
+    } else if (ci.hold) {
+      intent = 'hold';
+    } else if (ci.play) {
+      intent = 'play';
+    }
     if (cards.some((c) => sameCardName(c.name, g.name))) continue;
     if (g.matches.length > 1) {
-      cards.push({ name: g.name, cardId: g.matches[0].cardId, ambiguous: true });
+      cards.push({ name: g.name, cardId: g.matches[0].cardId, ambiguous: true, ...(intent ? { intent } : {}) });
     } else {
       const h = g.matches[0];
-      cards.push({ name: g.name, cardId: h.cardId, entityId: h.id });
+      cards.push({ name: g.name, cardId: h.cardId, entityId: h.id, ...(intent ? { intent } : {}) });
     }
   }
+
+  const hasHoldIntent = cards.some((c) => c.intent === 'hold');
+  const hasPlayIntent = cards.some((c) => c.intent === 'play');
   const actions: string[] = [];
   if (/斩杀|秒了|够斩/.test(src)) actions.push('lethal');
   if (/打脸|打头|走脸|抢脸|踹脸|砸脸|脸上/.test(src)) actions.push('face');
   if (/撞|换掉|解掉|交换|过墙|清掉|解场/.test(src)) actions.push('trade');
-  if (/留着|别乱花|先别|省着|留着清场/.test(src)) actions.push('hold');
+  if (hasHoldIntent || /留着|保留|留|别乱花|先别|省着|攒着|留手|留牌|留住|先不打|别打|不要打|别急着/.test(src)) actions.push('hold');
   if (/换掉|换掉它|留牌/.test(src)) actions.push('mulligan');
   if (!actions.length && cards.length) actions.push('resource');
   let kind: AdvicePlan['kind'] = 'unknown';
   if (actions.includes('lethal')) kind = 'lethal';
+  else if (hasHoldIntent && !hasPlayIntent) kind = 'hold';
   else if (actions.includes('trade')) kind = 'trade';
-  else if (actions.includes('hold')) kind = 'hold';
+  else if (hasHoldIntent && hasPlayIntent) kind = 'develop';
+  else if (actions.includes('hold') && !cards.length) kind = 'hold';
   else if (cards.length) kind = 'develop';
 
-  // 目标：只接受当时可见场面真实存在且可唯一/显式确认的随从；原始名字/标记一律不作目标名。
-  let targetName: string | undefined;
-  let targetEntityId: number | undefined;
-  let targetCardId: string | undefined;
-  let targetAmbiguous: boolean | undefined;
-  const boards = [...(visible?.oppBoard ?? []), ...(visible?.myBoard ?? [])]
-    .filter((m) => m && typeof m === 'object' && trustedCardName(m.cardId));
-  const tm = /撞[^，。,.]*?的\s*([^\s，。,.、；;]{1,24})/.exec(src);
-  if (tm && tm[1] && boards.length) {
-    const candidate = tm[1].replace(/[，。,.、；;]$/g, '');
-    const hits = boards.filter((m) => sameCardName(trustedCardName(m.cardId) || '', candidate));
-    if (hits.length === 1) {
-      const hit = hits[0];
-      targetName = trustedCardName(hit.cardId);
-      targetEntityId = hit.id;
-      targetCardId = hit.cardId;
-    } else if (hits.length > 1) {
-      const hit = hits[0];
-      targetName = trustedCardName(hit.cardId);
-      targetCardId = hit.cardId;
-      targetAmbiguous = true;
-    }
-  }
+  // 目标：从当时可见场面按“贴近攻击意图动词”识别可信随从名（不依赖「的」字）；多目标/同名多只 → ambiguous
+  const target = findSpokenTarget(src, visible);
   return {
     kind,
     cards,
     actions: [...new Set(actions)],
-    ...(targetName ? { targetName, targetCardId, ...(targetEntityId !== undefined ? { targetEntityId } : {}), ...(targetAmbiguous ? { targetAmbiguous: true } : {}) } : {}),
+    ...(intentAmbiguous ? { intentAmbiguous: true } : {}),
+    ...(target ? {
+      targetName: target.targetName,
+      targetCardId: target.targetCardId,
+      ...(target.targetEntityId !== undefined ? { targetEntityId: target.targetEntityId } : {}),
+      ...(target.targetAmbiguous ? { targetAmbiguous: true } : {}),
+    } : {}),
   };
 }
 
@@ -1074,7 +1173,7 @@ function enrichPlan(plan: AdvicePlan, state: VisibleState | null): AdvicePlan {
         : c.name ? resolveTrustedCardToken(c.name) : null);
     if (!trustedByTable) continue;
     if (c.ambiguous) {
-      cards.push({ name: trustedByTable.name, cardId: c.cardId ?? trustedByTable.cardId, ambiguous: true });
+      cards.push({ name: trustedByTable.name, cardId: c.cardId ?? trustedByTable.cardId, ambiguous: true, ...(c.intent ? { intent: c.intent } : {}) });
       continue;
     }
     const matches = hand.filter((h) =>
@@ -1082,11 +1181,11 @@ function enrichPlan(plan: AdvicePlan, state: VisibleState | null): AdvicePlan {
       || h.cardId === trustedByTable.cardId
       || sameCardName(trustedCardName(h.cardId) || '', trustedByTable.name));
     if (matches.length > 1) {
-      cards.push({ name: trustedByTable.name, cardId: trustedByTable.cardId, ambiguous: true });
+      cards.push({ name: trustedByTable.name, cardId: trustedByTable.cardId, ambiguous: true, ...(c.intent ? { intent: c.intent } : {}) });
     } else if (matches.length === 1) {
-      cards.push({ name: trustedByTable.name, cardId: trustedByTable.cardId, entityId: c.entityId ?? matches[0].id });
+      cards.push({ name: trustedByTable.name, cardId: trustedByTable.cardId, entityId: c.entityId ?? matches[0].id, ...(c.intent ? { intent: c.intent } : {}) });
     } else {
-      cards.push({ name: trustedByTable.name, cardId: trustedByTable.cardId, ...(c.entityId !== undefined ? { entityId: c.entityId } : {}) });
+      cards.push({ name: trustedByTable.name, cardId: trustedByTable.cardId, ...(c.entityId !== undefined ? { entityId: c.entityId } : {}), ...(c.intent ? { intent: c.intent } : {}) });
     }
   }
   return { ...plan, cards };
@@ -1101,12 +1200,17 @@ export function validatePlanRules(plan: AdvicePlan, state: VisibleState | null, 
   const maxRaw = state.myManaMax as unknown;
   const manaNum = typeof manaRaw === 'number' && Number.isFinite(manaRaw) ? manaRaw : NaN;
   const maxNum = typeof maxRaw === 'number' && Number.isFinite(maxRaw) ? maxRaw : NaN;
-  const isHold = plan.kind === 'hold' || plan.actions.includes('hold');
+  const anyExplicitIntent = plan.cards.some((c) => c.intent === 'play' || c.intent === 'hold');
+  const planHoldOnly = !anyExplicitIntent && (plan.kind === 'hold' || (plan.actions.includes('hold') && !plan.cards.some((c) => c.intent === 'play')));
   const budget = (Number.isFinite(manaNum) ? manaNum : 0) + coins;
-  const manaKnown = !isHold && turn !== 0 && Number.isFinite(manaNum) && Number.isFinite(maxNum) && maxNum > 0 && state.turn === turn;
+  const manaKnown = !plan.intentAmbiguous && !planHoldOnly && turn !== 0
+    && Number.isFinite(manaNum) && Number.isFinite(maxNum) && maxNum > 0 && state.turn === turn;
   for (const card of plan.cards) {
     if (card.ambiguous) continue;
-    const inHand = hand.find((h) => (card.cardId && h.cardId === card.cardId) || (card.entityId !== undefined && h.id === card.entityId) || sameCardName(h.name || cardName(h.cardId), card.name));
+    if (plan.intentAmbiguous) continue;
+    if (card.intent === 'hold') continue;
+    if (!anyExplicitIntent && planHoldOnly) continue;
+    const inHand = hand.find((h) => (card.cardId && h.cardId === card.cardId) || (card.entityId !== undefined && h.id === card.entityId) || sameCardName(trustedCardName(h.cardId) || '', card.name));
     if (!inHand) continue;
     if (manaKnown && inHand.cost > budget && !isCoinCardId(inHand.cardId)) {
       out.push({
@@ -1257,22 +1361,46 @@ export function comparePlanToActions(plan: AdvicePlan, actions: readonly FactAct
   const unexecuted: { name: string }[] = [];
 
   // 保留（hold）：看被建议保留的牌有没有被玩家主动打出；自动施放不算主动打出
-  if (plan.kind === 'hold' || (plan.actions.includes('hold') && plan.cards.length > 0)) {
-    if (!plan.cards.length) {
-      return { outcome: 'unknown', executed, unexecuted, actual };
+  const targetMismatchOf = (): boolean => {
+    if (plan.targetEntityId !== undefined || plan.targetName || plan.targetCardId) {
+      const hitTarget = myActions.some((a) =>
+        (a.kind === 'attack' || a.kind === 'play')
+        && (plan.targetEntityId !== undefined
+          ? a.targetEntityId === plan.targetEntityId
+          : plan.targetCardId ? a.targetCardId === plan.targetCardId
+            : Boolean(plan.targetName && sameCardName(a.targetName, plan.targetName))));
+      return !hitTarget;
     }
-    for (const card of plan.cards) {
-      const played = activePlays.some((a) => cardPlayMatches(card, a));
-      if (played) executed.push({ name: card.name, ...(card.entityId !== undefined ? { entityId: card.entityId } : {}) });
-      else unexecuted.push({ name: card.name });
+    if (plan.actions.includes('face') && !plan.actions.includes('trade')) {
+      return !attacks.some((a) => a.targetKind === 'hero');
     }
-    return { outcome: executed.length ? 'different' : 'match', executed, unexecuted, actual };
+    return false;
+  };
+
+  const explicitIntent = plan.cards.some((c) => c.intent === 'play' || c.intent === 'hold');
+  // 意图无法分到每张牌（混合歧义/none）→ unknown，不硬判
+  if (plan.cards.length && (plan.intentAmbiguous || (explicitIntent && plan.cards.some((c) => !c.intent)))) {
+    return { outcome: 'unknown', executed: [], unexecuted: plan.cards.map((c) => ({ name: c.name })), actual };
   }
 
   if (plan.cards.length) {
-    // 顺序：计划多张牌按顺序匹配实际主动出牌（忽略硬币/自动施放）；乱序不算 match
+    const allHoldIntent = explicitIntent
+      ? plan.cards.every((c) => c.intent === 'hold')
+      : (plan.kind === 'hold' || plan.actions.includes('hold'));
+    if (allHoldIntent) {
+      for (const card of plan.cards) {
+        const played = activePlays.some((a) => cardPlayMatches(card, a));
+        if (played) executed.push({ name: card.name, ...(card.entityId !== undefined ? { entityId: card.entityId } : {}) });
+        else unexecuted.push({ name: card.name });
+      }
+      return { outcome: executed.length ? 'different' : 'match', executed, unexecuted, actual };
+    }
+
+    const playCards = explicitIntent ? plan.cards.filter((c) => c.intent !== 'hold') : plan.cards;
+    const holdCards = explicitIntent ? plan.cards.filter((c) => c.intent === 'hold') : [];
+    // 顺序：play 牌按顺序匹配实际主动出牌（忽略硬币/自动施放）；hold 牌逐张核验未被主动打出
     let cursor = 0;
-    for (const card of plan.cards) {
+    for (const card of playCards) {
       let hitIdx = -1;
       for (let i = cursor; i < activePlays.length; i += 1) {
         const a = activePlays[i];
@@ -1287,23 +1415,20 @@ export function comparePlanToActions(plan: AdvicePlan, actions: readonly FactAct
         unexecuted.push({ name: card.name });
       }
     }
-    // 目标核验：有明确指定随从目标时，实际攻击/出牌目标必须命中
-    let targetMismatch = false;
-    if (plan.targetEntityId !== undefined || plan.targetName) {
-      const hitTarget = myActions.some((a) =>
-        (a.kind === 'attack' || a.kind === 'play')
-        && (plan.targetEntityId !== undefined
-          ? a.targetEntityId === plan.targetEntityId
-          : plan.targetCardId ? a.targetCardId === plan.targetCardId
-            : Boolean(plan.targetName && sameCardName(a.targetName, plan.targetName))));
-      if (!hitTarget) targetMismatch = true;
-    } else if (plan.actions.includes('face') && !plan.actions.includes('trade')) {
-      if (!attacks.some((a) => a.targetKind === 'hero')) targetMismatch = true;
+    let holdSatisfied = 0;
+    for (const card of holdCards) {
+      const played = activePlays.some((a) => cardPlayMatches(card, a));
+      if (played) executed.push({ name: card.name, ...(card.entityId !== undefined ? { entityId: card.entityId } : {}) });
+      else { holdSatisfied += 1; unexecuted.push({ name: card.name }); }
     }
+    const targetMismatch = targetMismatchOf();
+    const playedSatisfied = playCards.length - unexecuted.filter((u) => playCards.some((c) => c.name === u.name)).length;
+    const total = playCards.length + holdCards.length;
+    const satisfied = playedSatisfied + holdSatisfied;
     let outcome: AdviceComparison['outcome'];
     if (targetMismatch) outcome = 'different';
-    else if (executed.length === plan.cards.length) outcome = 'match';
-    else if (executed.length > 0) outcome = 'partial';
+    else if (satisfied === total) outcome = 'match';
+    else if (satisfied > 0) outcome = 'partial';
     else outcome = 'different';
     return { outcome, executed, unexecuted, actual };
   }
@@ -1834,12 +1959,16 @@ export interface LearningStoreOptions {
   log?: LearningLogger;
   getSettings?: () => LearningSettings;
   now?: () => string;
+  /** 仅测试可延长/缩短锁等待上限；正式默认 2s。 */
+  lockTimeoutMs?: number;
 }
 
 export type RecordGameOutcome = 'recorded' | 'duplicate' | 'cleared' | 'skipped' | 'invalid';
 
 const LOCK_TIMEOUT_MS = 2000;
-const LOCK_STALE_MS = 30_000;
+/** 无主/不可解析锁的短容忍窗口（写锁文件过程中的正常空窗不得当死锁抢走）。 */
+const LOCK_UNPARSEABLE_GRACE_MS = 5000;
+let lockTokenSeq = 0;
 
 function isObj(v: unknown): v is Record<string, unknown> {
   return Boolean(v) && typeof v === 'object' && !Array.isArray(v);
@@ -2015,6 +2144,7 @@ export class LearningStore {
   private readonly log?: LearningLogger;
   private readonly getSettings: () => LearningSettings;
   private readonly now: () => string;
+  private readonly lockTimeoutMs: number;
 
   constructor(dir: string, opts: LearningStoreOptions = {}) {
     this.dir = dir;
@@ -2023,6 +2153,11 @@ export class LearningStore {
     this.log = opts.log;
     this.getSettings = opts.getSettings ?? (() => normalizeLearningSettings({}));
     this.now = opts.now ?? (() => new Date().toISOString());
+    const envTimeout = Number(process.env.HEARTHSTONE_LEARNING_LOCK_TIMEOUT_MS
+      ?? process.env.COOPANION_LEARNING_LOCK_TIMEOUT_MS);
+    this.lockTimeoutMs = Number.isFinite(opts.lockTimeoutMs) && Number(opts.lockTimeoutMs) > 0
+      ? Number(opts.lockTimeoutMs)
+      : (Number.isFinite(envTimeout) && envTimeout > 0 ? envTimeout : LOCK_TIMEOUT_MS);
   }
 
   private readBarrierLocked(): string[] {
@@ -2052,7 +2187,8 @@ export class LearningStore {
         base = validateLearningData(raw);
       }
       const barrierSkipped = this.readBarrierLocked();
-      if (barrierSkipped.length) base.skippedIds = [...new Set([...(base.skippedIds ?? []), ...barrierSkipped])];
+      // skipped 屏障以 barrier.json 为唯一权威（旧 learning.json 里的 skippedIds 不复活已清理的 startKey 别名）
+      base.skippedIds = [...new Set(barrierSkipped)];
       this.data = base;
       this.loaded = true;
       this.degraded = false;
@@ -2066,49 +2202,107 @@ export class LearningStore {
     }
   }
 
-  private acquireLock(): string {
+  private readOptionalText(path: string): string | null {
+    try { return readFileSync(path, 'utf8'); } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+      return `<err:${(error as NodeJS.ErrnoException).code ?? 'unknown'}>`;
+    }
+  }
+
+  private diskSnapshot(): { learning: string | null; barrier: string | null } {
+    return { learning: this.readOptionalText(this.filePath), barrier: this.readOptionalText(this.barrierPath) };
+  }
+
+  private assertLockOwned(lock: { path: string; token: string }): void {
+    let raw: string;
+    try { raw = readFileSync(lock.path, 'utf8'); } catch {
+      throw new Error('学习记录锁已丢失（可能被外部清理），本次写入已中止');
+    }
+    try {
+      const info = JSON.parse(raw) as { pid?: unknown; token?: unknown };
+      if (info.pid !== process.pid || info.token !== lock.token) {
+        throw new Error('学习记录锁已被其他写者替换，本次写入已中止');
+      }
+    } catch (error) {
+      if (error instanceof Error && error.message.includes('锁已被其他写者替换')) throw error;
+      throw new Error('学习记录锁内容无效（可能被替换），本次写入已中止');
+    }
+  }
+
+  private releaseLock(lock: { path: string; token: string }): void {
+    try {
+      const raw = readFileSync(lock.path, 'utf8');
+      const info = JSON.parse(raw) as { pid?: unknown; token?: unknown };
+      // 只释放自己的锁：绝不删除被替换后的他人锁
+      if (info.pid === process.pid && info.token === lock.token) unlinkSync(lock.path);
+    } catch { /* 锁已丢失/被替换：保留他人文件，不删 */ }
+  }
+
+  private acquireLock(): { path: string; token: string } {
     mkdirSync(this.dir, { recursive: true });
     const lockPath = join(this.dir, 'learning.lock');
-    const deadline = Date.now() + LOCK_TIMEOUT_MS;
+    const deadline = Date.now() + this.lockTimeoutMs;
     for (;;) {
+      const token = `${process.pid}-${Date.now()}-${++lockTokenSeq}-${Math.random().toString(36).slice(2, 10)}`;
       try {
         const fd = openSync(lockPath, 'wx');
         try {
-          writeFileSync(fd, JSON.stringify({ pid: process.pid, at: Date.now() }), 'utf8');
+          writeFileSync(fd, JSON.stringify({ pid: process.pid, token, at: Date.now() }), 'utf8');
           fsyncSync(fd);
         } finally {
           closeSync(fd);
         }
-        return lockPath;
+        return { path: lockPath, token };
       } catch (error) {
         const code = (error as NodeJS.ErrnoException).code;
         if (code !== 'EEXIST' && code !== 'EPERM' && code !== 'EACCES') throw error;
-        // 回收陈旧锁：持有进程已死，或锁文件长时间未释放
-        try {
-          const info = JSON.parse(readFileSync(lockPath, 'utf8')) as { pid?: unknown };
-          const pid = typeof info.pid === 'number' ? info.pid : null;
-          let alive = false;
-          if (pid !== null && pid !== process.pid) {
+      }
+      // 只有确认持有进程已死才可回收；PID 存活（含 EPERM）无论锁龄多大都不抢活锁。
+      // 无主/不可解析的锁只在短容忍窗口后回收，避免把刚 open 尚未写完的活锁当死锁。
+      try {
+        const raw = readFileSync(lockPath, 'utf8');
+        let info: { pid?: unknown; token?: unknown } | null = null;
+        try { info = JSON.parse(raw) as { pid?: unknown; token?: unknown }; } catch { info = null; }
+        const pid = info && typeof info.pid === 'number' && Number.isSafeInteger(info.pid) && info.pid > 0 ? info.pid : null;
+        if (pid !== null) {
+          let alive = true;
+          if (pid !== process.pid) {
             try { process.kill(pid, 0); alive = true; }
             catch (e) { alive = (e as NodeJS.ErrnoException).code === 'EPERM'; }
-          } else if (pid === process.pid) {
-            alive = true;
           }
-          const age = Date.now() - statSync(lockPath).mtimeMs;
-          if (!alive || age > LOCK_STALE_MS) {
-            try { unlinkSync(lockPath); } catch { /* 另一个进程可能已回收 */ }
+          if (!alive) {
+            // 仅当文件仍写着这把死锁的 token 才条件回收，防误删别人刚拿到的新锁
+            try {
+              const current = JSON.parse(readFileSync(lockPath, 'utf8')) as { pid?: unknown; token?: unknown };
+              if (current.pid === pid && current.token === info.token) unlinkSync(lockPath);
+            } catch { /* 已被他人回收/替换 */ }
             continue;
           }
-        } catch {
-          // 锁文件正在写入/刚被删除，短暂重试
+          // 活锁：只能等它释放或超时明确失败，绝不按锁龄回收
+        } else {
+          const age = Date.now() - statSync(lockPath).mtimeMs;
+          if (age > LOCK_UNPARSEABLE_GRACE_MS) {
+            try {
+              const again = readFileSync(lockPath, 'utf8');
+              let parsedAgain: unknown = null;
+              try { parsedAgain = JSON.parse(again); } catch { parsedAgain = null; }
+              if (!isObj(parsedAgain) || typeof parsedAgain.pid !== 'number') unlinkSync(lockPath);
+            } catch { /* 被替换成有效锁或已删 */ }
+            continue;
+          }
         }
-        if (Date.now() >= deadline) throw new Error('学习记录锁等待超时（另一写者占用中，本次操作未执行）');
-        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 12);
+      } catch {
+        // 锁文件不存在（刚释放）或正在替换：短暂重试
       }
+      if (Date.now() >= deadline) {
+        throw new Error('学习记录锁等待超时（另一写者占用中，本次操作未执行）');
+      }
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 12);
     }
   }
 
-  private persistOrThrow(): void {
+  private persistOrThrow(lock: { path: string; token: string }): void {
+    this.assertLockOwned(lock);
     const settings = this.getSettings();
     const agg = aggregateLearning(this.data, settings);
     this.data.derived = {
@@ -2129,22 +2323,30 @@ export class LearningStore {
     }
   }
 
-  /** 跨进程互斥的读-改-写事务：锁内重载最新盘、修改、写盘/回滚，finally 释放。 */
+  /** 跨进程互斥的读-改-写事务：锁内重载最新盘、修改、写前校验锁所有权与盘上版本、写盘/回滚。 */
   private mutate<T>(fn: (data: LearningData) => T, shouldSave: (result: T) => boolean = () => true): T {
     const lock = this.acquireLock();
     try {
       this.loadLatest();
+      const before = this.diskSnapshot();
       const backup = JSON.stringify(this.data);
       try {
         const result = fn(this.data);
-        if (shouldSave(result)) this.persistOrThrow();
+        if (shouldSave(result)) {
+          this.assertLockOwned(lock);
+          const now = this.diskSnapshot();
+          if (now.learning !== before.learning || now.barrier !== before.barrier) {
+            throw new Error('学习记录在事务期间被外部修改，已中止写入（不覆盖新状态）');
+          }
+          this.persistOrThrow(lock);
+        }
         return result;
       } catch (error) {
         this.data = JSON.parse(backup) as LearningData;
         throw error;
       }
     } finally {
-      try { unlinkSync(lock); } catch { /* ignore */ }
+      this.releaseLock(lock);
     }
   }
 
@@ -2184,29 +2386,108 @@ export class LearningStore {
     }, (outcome) => outcome === 'recorded');
   }
 
-  /** 暂停局跳过屏障：只写 barrier.json（哈希 gameId），不改 learning.json。 */
-  skipGame(gameId: string): boolean {
-    if (!gameId) return false;
+  /** 暂停局跳过屏障：只写 barrier.json（哈希 gameId/别名），不改 learning.json。 */
+  skipGame(gameId: string, aliases: readonly string[] = []): boolean {
+    const wanted = [gameId, ...aliases].filter((x) => typeof x === 'string' && x);
+    if (!wanted.length) return false;
     const lock = this.acquireLock();
     try {
+      const beforeBarrier = this.readOptionalText(this.barrierPath);
       const ids = this.readBarrierLocked();
-      if (!ids.includes(gameId)) {
-        ids.push(gameId);
+      let changed = false;
+      for (const id of wanted) {
+        if (!ids.includes(id)) { ids.push(id); changed = true; }
+      }
+      if (changed) {
+        this.assertLockOwned(lock);
+        if (this.readOptionalText(this.barrierPath) !== beforeBarrier) {
+          throw new Error('暂停跳过屏障在事务期间被外部修改，已中止写入');
+        }
         this.writeBarrierLocked(ids);
       }
-      if (this.loaded) this.data.skippedIds = [...new Set([...(this.data.skippedIds ?? []), gameId])];
+      if (this.loaded) this.data.skippedIds = [...new Set([...(this.data.skippedIds ?? []), ...wanted])];
       return true;
     } catch (error) {
       this.log?.warn(`暂停局跳过屏障写入失败：${(error as Error).message}`);
       return false;
     } finally {
-      try { unlinkSync(lock); } catch { /* ignore */ }
+      this.releaseLock(lock);
     }
   }
 
   isSkippedGame(gameId: string): boolean {
     this.loadLatest();
     return (this.data.skippedIds ?? []).includes(gameId);
+  }
+
+  /**
+   * 解析清空/暂停屏障命中（含 early startKey 别名），并把别名提升为最终 gameId：
+   * 同一局 Final/Start 都受挡，但清理别名后次日同时间另一局不会被误挡。
+   */
+  resolveLearningBlock(gameId: string, aliases: readonly string[] = []): { blocked: boolean; reason: 'cleared' | 'skipped' | null } {
+    const lock = this.acquireLock();
+    try {
+      this.loadLatest();
+      const als = aliases.filter((x) => typeof x === 'string' && x && x !== gameId);
+      const directCleared = (this.data.clearedIds ?? []).includes(gameId);
+      const directSkipped = (this.data.skippedIds ?? []).includes(gameId);
+      const aliasCleared = als.filter((a) => (this.data.clearedIds ?? []).includes(a));
+      const aliasSkipped = als.filter((a) => (this.data.skippedIds ?? []).includes(a));
+      if (!directCleared && !directSkipped && !aliasCleared.length && !aliasSkipped.length) {
+        return { blocked: false, reason: null };
+      }
+      const reason: 'cleared' | 'skipped' = (directCleared || aliasCleared.length) ? 'cleared' : 'skipped';
+      const before = this.diskSnapshot();
+      const barrierIds = this.readBarrierLocked();
+      const cleaned = barrierIds.filter((id) => !als.includes(id));
+      if (directSkipped || aliasSkipped.length) {
+        if (!cleaned.includes(gameId)) cleaned.push(gameId);
+      }
+      const barrierChanged = JSON.stringify(cleaned) !== JSON.stringify(barrierIds);
+      if (barrierChanged) {
+        this.assertLockOwned(lock);
+        if (this.readOptionalText(this.barrierPath) !== before.barrier) {
+          throw new Error('跳过屏障在事务期间被外部修改，已中止写入');
+        }
+        this.writeBarrierLocked(cleaned);
+        if (this.loaded) this.data.skippedIds = [...cleaned];
+      }
+      const needClearedPromote = (directCleared || aliasCleared.length) && aliasCleared.length > 0;
+      const needClearedClean = (this.data.clearedIds ?? []).some((id) => als.includes(id));
+      if (needClearedPromote || needClearedClean) {
+        const backup = JSON.stringify(this.data);
+        try {
+          if (needClearedPromote) {
+            this.data.clearedIds = [...new Set([
+              ...(this.data.clearedIds ?? []).filter((id) => !als.includes(id)), gameId,
+            ])];
+          } else if (needClearedClean) {
+            this.data.clearedIds = (this.data.clearedIds ?? []).filter((id) => !als.includes(id));
+          }
+          this.data.skippedIds = (this.data.skippedIds ?? []).filter((id) => !als.includes(id));
+          this.assertLockOwned(lock);
+          const expectedBarrier = barrierChanged ? this.readOptionalText(this.barrierPath) : before.barrier;
+          const now = this.diskSnapshot();
+          if (now.learning !== before.learning || now.barrier !== expectedBarrier) {
+            throw new Error('学习记录在事务期间被外部修改，已中止写入（不覆盖新状态）');
+          }
+          this.persistOrThrow(lock);
+        } catch (error) {
+          this.data = JSON.parse(backup) as LearningData;
+          throw error;
+        }
+      }
+      return { blocked: true, reason };
+    } finally {
+      this.releaseLock(lock);
+    }
+  }
+
+  /** 清空/暂停屏障是否命中（支持 startKey/finalKey 别名）。 */
+  isGameBlocked(gameId: string, aliases: readonly string[] = []): boolean {
+    this.loadLatest();
+    const all = [gameId, ...aliases].filter(Boolean);
+    return all.some((id) => (this.data.clearedIds ?? []).includes(id) || (this.data.skippedIds ?? []).includes(id));
   }
 
   recordSuggestions(gameId: string, suggestions: StoredSuggestion[], ruleErrors: RuleError[] = []): void {

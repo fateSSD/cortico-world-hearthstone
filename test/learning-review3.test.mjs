@@ -205,8 +205,8 @@ test('分类器：全潜行不计 trade_face；来源未知不算 commit；deck 
     actions: [{ seq: 1, turn: 8, who: 'me', kind: 'play', entityId: 2, cardId: 'CS2_024', cardName: '寒冰箭', ...(source !== undefined ? { source } : {}), stateBefore: st }],
     turnStates: [{ turn: 8, state: st }],
   });
-  assert.equal(classifyDecisions(resFact(undefined))[0]?.choice, 'hold');
-  assert.equal(classifyDecisions(resFact('unknown'))[0]?.choice, 'hold');
+  assert.equal(classifyDecisions(resFact(undefined)).filter((d) => d.category === 'resource').length, 0, '来源缺失神秘出牌跳过资源样本');
+  assert.equal(classifyDecisions(resFact('unknown')).filter((d) => d.category === 'resource').length, 0, '来源 unknown 不推定 hold');
   assert.equal(classifyDecisions(resFact('player_hand'))[0]?.choice, 'commit');
   assert.equal(classifyDecisions(resFact('generated'))[0]?.choice, 'commit');
   assert.equal(classifyDecisions(resFact('auto_cast'))[0]?.choice, 'hold');

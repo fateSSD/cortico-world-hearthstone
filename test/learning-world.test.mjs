@@ -1118,7 +1118,7 @@ test('完整建议工具与简报一致：空画像不变；相反偏好调整�
   assert.doesNotMatch(fullCommit.learningLead ?? '', /冰风雪人/);
 
   const holdData = dataWithResource(SNAP_RESOURCE, 'hold');
-  holdData.facts[4] = { ...holdData.facts[4], actions: [{ ...holdData.facts[4].actions[0], kind: 'play', cardId: 'CS2_024', cardName: '寒冰箭', entityId: 2 }] };
+  holdData.facts[4] = { ...holdData.facts[4], actions: [{ ...holdData.facts[4].actions[0], kind: 'play', cardId: 'CS2_024', cardName: '寒冰箭', entityId: 2, source: 'player_hand' }] };
   const ctxHold = buildLearningAdviceContext(holdData, SETTINGS, SCOPE, visibleStateFromSnapshot(SNAP_RESOURCE));
   const fullHold = advise(SNAP_RESOURCE, { learning: ctxHold });
   const holdList = fullHold.candidates.find((c) => c.startsWith('打得出的牌') || c.startsWith('打得出的牌 ')) ?? '';
@@ -1519,13 +1519,176 @@ test('三轮全耗尽无墙不称嘲讽：visible state 保留 canAttack:false�
   assert.match(briefTaunt.text, /对面有嘲讽挡脸/);
 });
 
+test('四验暂停即时屏障：局中暂停当场写 barrier，未结算重启 initial/非 initial 均 0 事实；外部 cfg 检测同效；下一局可学', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'hs-learn-r4-pause-now-'));
+  try {
+    const { world: w1 } = makeWorld(dir);
+    attachHost(w1, []);
+    const cut = REPLAY_LINES.findIndex((l) => l.includes('tag=TURN value=17'));
+    w1.onLines(REPLAY_LINES.slice(0, cut), false);
+    await w1.chain;
+    await w1.panelInvoke('main', 'learning', [false]);
+    assert.equal(existsSync(join(dir, 'hearthstone-learning', 'barrier.json')), true, '局中暂停当场持久标记');
+    assert.equal(existsSync(join(dir, 'hearthstone-learning', 'learning.json')), false, '暂停只写屏障不写学习快照');
+    assert.equal(w1.learning.status().totalFacts, 0);
+    // 不结算即重启：initial 与非 initial 完整回放同一局均 0
+    for (const initial of [false, true]) {
+      const { world: w2 } = makeWorld(dir);
+      attachHost(w2, []);
+      w2.onLines(REPLAY_LINES, initial);
+      await w2.chain;
+      assert.equal(w2.learning.status().totalFacts, 0, `即时暂停未结算重启 initial=${initial} 应 0 事实`);
+      assert.equal(w2.learning.snapshotData().facts.length, 0);
+    }
+    // 下一新局（不同 CREATE_GAME 时间戳）仍可学
+    const { world: w3 } = makeWorld(dir);
+    attachHost(w3, []);
+    w3.onLines(shiftHour(REPLAY_LINES), false);
+    await w3.chain;
+    assert.equal(w3.learning.status().totalFacts, 1);
+    assert.equal(w3.learning.status().eligibleGames, 1);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+
+  // 外部直接改 cfg.learningEnabled=false：下一次 onLines 立即检测并持久标记当前局；恢复后结束不补记
+  const dir2 = mkdtempSync(join(tmpdir(), 'hs-learn-r4-pause-cfg-'));
+  try {
+    const { world, cfg } = makeWorld(dir2);
+    attachHost(world, []);
+    const cutA = REPLAY_LINES.findIndex((l) => l.includes('tag=TURN value=15'));
+    const cutB = REPLAY_LINES.findIndex((l) => l.includes('tag=TURN value=17'));
+    world.onLines(REPLAY_LINES.slice(0, cutA), false);
+    await world.chain;
+    cfg.learningEnabled = false;
+    world.onLines(REPLAY_LINES.slice(cutA, cutB), false); // onLines 入口检测 disabled → 当场写屏障
+    await world.chain;
+    assert.equal(existsSync(join(dir2, 'hearthstone-learning', 'barrier.json')), true);
+    cfg.learningEnabled = true;
+    world.onLines(REPLAY_LINES.slice(cutB), false);
+    await world.chain;
+    assert.equal(world.learning.status().totalFacts, 0, '外部暂停恢复后本局不得补记');
+    for (const initial of [false, true]) {
+      const { world: w2 } = makeWorld(dir2);
+      attachHost(w2, []);
+      w2.onLines(REPLAY_LINES, initial);
+      await w2.chain;
+      assert.equal(w2.learning.status().totalFacts, 0);
+    }
+    const { world: w3 } = makeWorld(dir2);
+    attachHost(w3, []);
+    w3.onLines(shiftHour(REPLAY_LINES), false);
+    await w3.chain;
+    assert.equal(w3.learning.status().totalFacts, 1, '恢复后新局正常可学');
+  } finally { rmSync(dir2, { recursive: true, force: true }); }
+});
+
+function withGameSeed(lines, seed) {
+  const idx = lines.findIndex((l) => l.includes('GameEntity EntityID=1'));
+  return [
+    ...lines.slice(0, idx + 1),
+    `D 15:18:00.0000001 GameState.DebugPrintPower() -         tag=GAME_SEED value=${seed}`,
+    ...lines.slice(idx + 1),
+  ];
+}
+
+test('四验跨日期局键：GAME_SEED/日志会话目录区分两天同 15:18:00；早清空别名提升不误挡次日；同局重放仍去重', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'hs-learn-r4-date-seed-'));
+  try {
+    const day1 = withGameSeed(REPLAY_LINES, '139609681');
+    const day2 = withGameSeed(REPLAY_LINES, '139609682');
+    const { world: w1 } = makeWorld(dir);
+    attachHost(w1, []);
+    w1.onLines(day1, false);
+    await w1.chain;
+    assert.equal(w1.learning.status().totalFacts, 1);
+    const id1 = w1.learning.snapshotData().facts[0].gameId;
+    // 同日同 GAME_SEED 重启回放去重
+    const { world: w1b } = makeWorld(dir);
+    attachHost(w1b, []);
+    w1b.onLines(day1, false);
+    await w1b.chain;
+    assert.equal(w1b.learning.status().totalFacts, 1, '同局同日同 seed 重放必须去重');
+    // 次日同时间不同 GAME_SEED：可入库、不同 gameId、不被前日挡
+    const { world: w2 } = makeWorld(dir);
+    attachHost(w2, []);
+    w2.onLines(day2, false);
+    await w2.chain;
+    const data = w2.learning.snapshotData();
+    assert.equal(data.facts.length, 2);
+    assert.notEqual(id1, data.facts[1].gameId);
+    assert.equal(w2.learning.status().eligibleGames, 2);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+
+  // 仅喂 CREATE_GAME/GameType（GAME_SEED 尚未出现）就早清空：同局后续 complete 必须被挡；
+  // startKey 别名提升到该局 finalId 后，次日同时间另一局不被 alias 误挡。
+  const dirEarly = mkdtempSync(join(tmpdir(), 'hs-learn-r4-date-early-'));
+  try {
+    const day1 = withGameSeed(REPLAY_LINES, '139609681');
+    const day2 = withGameSeed(REPLAY_LINES, '139609682');
+    const gt = day1.findIndex((l) => l.includes('GameType=GT_RANKED'));
+    const { world: w1 } = makeWorld(dirEarly);
+    attachHost(w1, []);
+    w1.onLines(day1.slice(0, gt + 1), false);
+    await w1.chain;
+    const tool = w1.tools().find((t) => t.name === 'hearthstone_learning');
+    await tool.handler({ action: 'clear', confirm: true }, { log: console });
+    assert.match((await tool.handler({ action: 'clear', confirm: true }, { log: console })).text, /已清空/);
+    // 继续同一日局（GAME_SEED 随后才到）并到结束：barrier 命中 0 事实
+    w1.onLines(day1.slice(gt + 1), false);
+    await w1.chain;
+    assert.equal(w1.learning.status().totalFacts, 0, '早清空后补到 GAME_SEED 的同一局仍必须被挡');
+    // 同日重启 replay（initial/非 initial）仍零事实
+    for (const initial of [false, true]) {
+      const { world: wr } = makeWorld(dirEarly);
+      attachHost(wr, []);
+      wr.onLines(day1, initial);
+      await wr.chain;
+      assert.equal(wr.learning.status().totalFacts, 0, `早清空局 initial=${initial} 不复活`);
+    }
+    // 次日同时间不同 seed：旧 startKey 别名已提升/清理，不得误挡
+    const { world: w2 } = makeWorld(dirEarly);
+    attachHost(w2, []);
+    w2.onLines(day2, false);
+    await w2.chain;
+    assert.equal(w2.learning.status().totalFacts, 1, '次日同时间另一局不被前日 startKey 别名误挡');
+    assert.equal(w2.learning.status().eligibleGames, 1);
+  } finally { rmSync(dirEarly, { recursive: true, force: true }); }
+
+  // 日志会话目录（Hearthstone_YYYY_MM_DD_...）同时间两天不同键；同文件重启去重
+  const dirPath = mkdtempSync(join(tmpdir(), 'hs-learn-r4-date-path-'));
+  try {
+    const day1Path = join(dirPath, 'Hearthstone_2026_12_19_15_18_00', 'Power.log');
+    const day2Path = join(dirPath, 'Hearthstone_2026_12_20_15_18_00', 'Power.log');
+    const { world: w1 } = makeWorld(dirPath);
+    w1.status.path = day1Path;
+    attachHost(w1, []);
+    w1.onLines(REPLAY_LINES, false);
+    await w1.chain;
+    const id1 = w1.learning.snapshotData().facts[0]?.gameId;
+    assert.ok(id1);
+    const { world: w2 } = makeWorld(dirPath);
+    w2.status.path = day2Path;
+    attachHost(w2, []);
+    w2.onLines(REPLAY_LINES, false);
+    await w2.chain;
+    const d2 = w2.learning.snapshotData();
+    assert.equal(d2.facts.length, 2, '两天同 15:18:00 应存两局');
+    assert.notEqual(d2.facts[1].gameId, id1);
+    const { world: w3 } = makeWorld(dirPath);
+    w3.status.path = day1Path;
+    attachHost(w3, []);
+    w3.onLines(REPLAY_LINES, false);
+    await w3.chain;
+    assert.equal(w3.learning.status().totalFacts, 2, '同一路径同局重启回放仍去重');
+  } finally { rmSync(dirPath, { recursive: true, force: true }); }
+});
+
 test('解析播报方案不泄漏原文：只抽结构化牌名/动作/目标名', () => {
   const plan = parseSpokenPlan(
     '投身战争 满 9 费砸出去，让它去撞 6/6 的钢铁魔像，然后时序幼龙再打脸。',
     [{ id: 49, cardId: 'BE_142', name: '投身战争', cost: 9 }],
     { oppBoard: [{ id: 158, cardId: 'BE_561t', name: '钢铁魔像', atk: 6, health: 6 }] },
   );
-  assert.deepEqual(plan.cards, [{ name: '投身战争', cardId: 'BE_142', entityId: 49 }]);
+  assert.deepEqual(plan.cards, [{ name: '投身战争', cardId: 'BE_142', entityId: 49, intent: 'play' }]);
   assert.ok(plan.actions.includes('trade'));
   assert.ok(plan.actions.includes('face'));
   assert.equal(plan.targetName, '钢铁魔像');

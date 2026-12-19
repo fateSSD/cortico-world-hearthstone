@@ -1328,18 +1328,32 @@ export class HearthstoneWorld implements World {
     this.learningClearedDuringGame = false;
     const liveDelivered = this.learningDeliveredEvents;
     this.learningDeliveredEvents = [];
-    const gameId = this.currentLearningGameId();
+    const keys = this.currentLearningGameKeys();
+    const gameId = keys?.gameId ?? null;
     if (clearedDuringGame) return;
     if (!this.learningEnabledNow() || this.learningPausedDuringGame) {
-      // 暂停局（含暂停中打完再恢复/重启）写持久跳过屏障，零事实；屏障只含哈希 gameId
-      if (gameId) this.learning.skipGame(gameId);
+      // 暂停局（含暂停中打完再恢复/重启）写持久跳过屏障，零事实；屏障只含哈希 gameId/startKey 别名
+      if (keys) this.learning.skipGame(keys.gameId, keys.aliases);
       this.learningRuns.clear();
       return;
     }
-    // 之前暂停过并已写屏障的同一局（重启 initial 或非 initial 补报）一律零事实
-    if (gameId && this.learning.isSkippedGame(gameId)) {
-      this.learningRuns.clear();
-      return;
+    // 之前暂停/清空过并已写屏障的同一局（含 early startKey 别名；重启 initial 或非 initial 补报）一律零事实；
+    // 命中具体局后把 startKey 别名提升为该局最终 id，避免次日同时间另一局被起始键误挡
+    if (gameId) {
+      try {
+        const startKeyId = computeGameId(this.parser.startKey());
+        // 存储屏障只在未锚定时写 startKey 别名；解析时始终携带 startKey 以便早清空/暂停的同局命中并别名提升
+        const resolveAliases = keys?.aliases?.length ? keys.aliases : (startKeyId !== gameId ? [startKeyId] : []);
+        const verdict = this.learning.resolveLearningBlock(gameId, resolveAliases);
+        if (verdict.blocked) {
+          this.learningRuns.clear();
+          return;
+        }
+      } catch (error) {
+        this.log?.warn(`学习屏障解析失败（已忽略本局，避免误记）：${(error as Error).message}`);
+        this.learningRuns.clear();
+        return;
+      }
     }
     const { fact, result } = this.buildLearningFact(snapshot, initial);
     let outcome;
@@ -1378,16 +1392,34 @@ export class HearthstoneWorld implements World {
     }
   }
 
-  private currentLearningGameId(): string | null {
+  private currentLearningGameKeys(): { gameId: string; aliases: string[] } | null {
     try {
-      if (this.parser.inGame) return computeGameId(this.parser.identitySeed());
-    } catch { /* 取不到就不带屏障 */ }
-    return null;
+      if (!this.parser.inGame) return null;
+      const finalId = computeGameId(this.parser.identitySeed());
+      const startId = computeGameId(this.parser.startKey());
+      // 只有身份锚尚未出现（纯 GAME_SEED 晚到场景）才需要 startKey 别名；日期/会话路径或 seed 已到时 finalId 稳定
+      const aliases = finalId === startId || !this.parser.identityAnchored() ? (finalId === startId ? [] : [startId]) : [];
+      return { gameId: finalId, aliases };
+    } catch { return null; }
+  }
+
+  private currentLearningGameId(): string | null {
+    return this.currentLearningGameKeys()?.gameId ?? null;
+  }
+
+  /** 暂停发生当时即写持久跳过屏障（含 startKey 别名，早于 GAME_SEED/结算也命中同一局）。 */
+  private markLearningPausedBarrier(): void {
+    const keys = this.currentLearningGameKeys();
+    if (!keys) return;
+    if (!this.learning.skipGame(keys.gameId, keys.aliases)) {
+      this.log?.warn('暂停局跳过屏障写入失败（将仍不记录本局学习）');
+    }
+    this.learningPausedDuringGame = true;
   }
 
   private clearLearningAll(): boolean {
-    const currentId = this.currentLearningGameId();
-    const ok = this.learning.clear(currentId ? [currentId] : []);
+    const keys = this.currentLearningGameKeys();
+    const ok = this.learning.clear(keys ? [keys.gameId, ...keys.aliases] : []);
     if (!ok) {
       this.log?.warn('学习记录清空失败：无法写入磁盘（旧记录保持未清除）。');
       return false;
@@ -1769,9 +1801,23 @@ export class HearthstoneWorld implements World {
     this.parser.setLocalPlayerId(raw === '1' ? 1 : raw === '2' ? 2 : null);
   }
 
+  /** 从日志路径取稳定会话/日期戳（真实 Hearthstone_YYYY_MM_DD_... 目录；不取系统当日）。 */
+  private learningSessionStamp(): string {
+    const path = this.status.path;
+    if (!path) return '';
+    const dir = path.replace(/[\\/][^\\/]*$/, '');
+    const base = dir.split(/[\\/]/).filter(Boolean).pop() ?? '';
+    return base.replace(/[^A-Za-z0-9_.-]/g, '').slice(-80);
+  }
+
   private onLines(lines: string[], initial = false): void {
     // 先同步「哪一方是你」这个配置 —— 热改要就地生效，不能等重启
     this.syncLocalPref();
+    this.parser.setSessionStamp(this.learningSessionStamp());
+    // 外部直接把 cfg.learningEnabled 改 false 后下一次喂日志也立即持久标记当前局（防未结算重启补记）
+    if (!this.learningEnabledNow() && (this.learningActiveGame || this.parser.inGame)) {
+      this.markLearningPausedBarrier();
+    }
     let routed;
     try {
       routed = this.router.feed(lines, initial);
@@ -4503,13 +4549,14 @@ export class HearthstoneWorld implements World {
   private setLearningEnabled(next: boolean): void {
     this.opts.persist({ learningEnabled: next });
     if (!next) {
-      if (this.learningActiveGame) this.learningPausedDuringGame = true;
+      if (this.learningActiveGame || this.parser.inGame) this.markLearningPausedBarrier();
       this.learningClearPendingAt = 0;
     }
     this.log?.info(`对局学习开关:${next ? '开' : '暂停'}`);
   }
 
   private panelPayload(): { status: PanelStatus; advice: PanelAdvice | null; figure: { status: string; message: string } | null } {
+    if (!this.learningEnabledNow() && (this.learningActiveGame || this.parser.inGame)) this.markLearningPausedBarrier();
     const figure = this.figurePack
       ? { status: this.figurePack.status, message: this.figurePack.message }
       : null;
