@@ -1660,6 +1660,8 @@ export function advise(snapshot: GameSnapshot, opts: AdviceOptions = {}): Advice
 
   // 5. 这回合打得出的牌与词条状态
   const playable = learningOrderPlayable(hand.filter((c) => c.playable), opts);
+  const resourceHoldPref = learningResourcePreference(opts)?.choice === 'hold';
+  const displayPlayable = resourceHoldPref ? playable.filter((c) => handResourceTypes(c).length === 0) : playable;
   const me = makeBattlecryCtx(snapshot, deckHasDup);
   const bcOnly = lethal.battlecries.filter((b) => b.tag !== '连击');
   const comboHits = lethal.battlecries.filter((b) => b.tag === '连击');
@@ -1698,19 +1700,19 @@ export function advise(snapshot: GameSnapshot, opts: AdviceOptions = {}): Advice
       ? '连击状态:本回合已出过牌，连击词条已激活。'
       : '连击状态:尚未出牌，打连击牌前记得先垫一张低费牌或硬币。');
   }
-  if (playable.length) {
-    const list = playable.map((c) => `${c.name ?? c.cardId}(${c.cost}费${c.needsCoin ? '·要打硬币' : ''}${c.note ? ` ${c.note}` : ''}${c.keep ? '·核心牌' : ''})`);
+  if (displayPlayable.length) {
+    const list = displayPlayable.map((c) => `${c.name ?? c.cardId}(${c.cost}费${c.needsCoin ? '·要打硬币' : ''}${c.note ? ` ${c.note}` : ''}${c.keep ? '·核心牌' : ''})`);
     const budget = manaBudget(snapshot.me);
     const coinNote = budget > snapshot.me.mana ? `(含硬币,实打实能花 ${budget} 点水晶)` : '';
-    candidates.push(`打得出的牌 ${playable.length} 张,水晶 ${snapshot.me.mana}${coinNote}:${list.join('、')}。能同时出几张要看费用怎么凑。`);
-    const keepPlayable = playable.filter((c) => c.keep);
+    candidates.push(`打得出的牌 ${displayPlayable.length} 张,水晶 ${snapshot.me.mana}${coinNote}:${list.join('、')}。能同时出几张要看费用怎么凑。`);
+    const keepPlayable = displayPlayable.filter((c) => c.keep);
     if (keepPlayable.length) {
       candidates.push(
         `其中 ${keepPlayable.map((c) => c.name ?? c.cardId).join('、')} 是玩家标的核心牌 —— 要靠别的牌复制/触发,`
         + '配合没到位先留着。除非现在就能斩杀,否则别建议提前打出去。',
       );
     }
-  } else if (hand.length && snapshot.me.mana > 0) {
+  } else if (!resourceHoldPref && hand.length && snapshot.me.mana > 0) {
     const cheapest = Math.min(...hand.map((c) => c.cost));
     candidates.push(`手上的牌一张都打不出:水晶 ${snapshot.me.mana},最便宜的 ${cheapest} 费。`);
   }
@@ -1743,6 +1745,13 @@ export function advise(snapshot: GameSnapshot, opts: AdviceOptions = {}): Advice
   const dangerNow = Boolean(threat.lethalNextTurn || threat.closeCall);
   const learningApplied = applyAdviceLearning(opts, snapshot, hand, trades, candidates, lethalNow, dangerNow, threat.enemyAttack);
   let learningNotes = learningEvidenceNotes(snapshot, opts.learning);
+  if (learningApplied.lead) {
+    const lead = learningApplied.lead;
+    const used = learningApplied.usedEvidence ?? [];
+    learningNotes = learningNotes.filter((n) =>
+      !lead.includes(n) && !used.some((u) => u && (n.includes(u) || u.includes(n))));
+    learningNotes = learningNotes.slice(0, Math.max(0, 2 - used.length));
+  }
   if (learningApplied.conflict) {
     const rest = learningNotes.filter((n) => !learningApplied.conflict!.includes(n));
     learningNotes = [learningApplied.conflict, ...rest].slice(0, 2);
@@ -1832,7 +1841,11 @@ export function renderAdvice(a: Advice, s: GameSnapshot): string {
   }
 
   lines.push('', '【机械排出的候选】(按固定规则排的,不是最优解;牌面细节要你自己判断)');
-  for (const c of a.candidates) lines.push(`  ${c}`);
+  for (const c of a.candidates) {
+    // 已作为【按你的习惯优先】单独输出的首条候选不在候选区重复同一句证据/方案
+    if (a.learningLead && (c === a.learningLead || a.learningLead.startsWith(c))) continue;
+    lines.push(`  ${c}`);
+  }
 
   if (a.learningNotes?.length) {
     lines.push('', '【学习依据】(仅作相近可行方案的参考,不覆盖斩杀与生存;最多 2 条短证据)');
@@ -2086,9 +2099,14 @@ function briefAdviceBase(snapshot: GameSnapshot, opts: AdviceOptions = {}): Brie
   // 可是我把唯一的随从送掉了 —— 到第 13 回合就是「我场上空了」。
   // 余量够的时候,这轮该做的是铺场/抢血,随从留着下回合用。
   const seen = new Set<number>();
-  const best = a.trades
+  const defaultBest = a.trades
     .filter((t) => t.kills && t.score >= TRADE_MIN_SCORE)
     .filter((t) => (seen.has(t.mine.id) ? false : (seen.add(t.mine.id), true)))[0];
+  // 学习 clear 偏好激活时用统一的「达分最高分（稳定排序）」挑选，保证简报与完整工具指向同一笔
+  const learnTrade = opts.learning?.enabled ? findLearningScenario(opts.learning, 'trade_face') : undefined;
+  const best = learnTrade?.qualified?.choice === 'clear'
+    ? (pickLearningTrade(a.trades) ?? defaultBest)
+    : defaultBest;
   if (best && a.threat.enemyAttack > 0 && a.threat.margin <= TRADE_TRIGGER_MARGIN) {
     // 后面这句是 2026-11-20 补的：只推「撞墙」而不提手上的抽牌/变形/群伤，
     // 等于替他把「先把墙解决掉」这条路封了。见 openersInHand 的注释。
@@ -2131,10 +2149,21 @@ function briefAdviceBase(snapshot: GameSnapshot, opts: AdviceOptions = {}): Brie
   const resourcePref = learningResourcePreference(opts);
   const rawPlayable = a.hand.filter((c) => c.playable && c.cost > 0 && !c.isCoin);
   let playable = rawPlayable;
+  let holdOnlyResources: HandCardView[] = [];
   if (resourcePref?.choice === 'hold') {
     const nonResource = rawPlayable.filter((c) => handResourceTypes(c).length === 0);
-    // 有非资源可出：只推非资源；手里只剩资源牌：不劝先交，回落到 idle（wrapper 只附偏好依据）。
-    playable = nonResource.length ? nonResource : [];
+    // 有非资源可出：只推非资源；手里只剩资源牌：走显式「按习惯保留资源牌」文本，不写「没牌可打」。
+    if (nonResource.length) playable = nonResource;
+    else { playable = []; holdOnlyResources = rawPlayable; }
+  }
+  if (holdOnlyResources.length) {
+    const names = holdOnlyResources
+      .map((c) => `${c.name ?? c.cardId}(${c.cost}费${c.note ? ` ${c.note}` : ''})`)
+      .join('、');
+    return {
+      kind: 'hold',
+      text: `${threatHead(a.threat)},按你的习惯保留资源牌 ${names}（除非斩杀/生存必需）；这回合先不交，留着等关键回合。`,
+    };
   }
   if (playable.length) {
     // 优先能当回合影响场面的:冲锋 > 突袭/嘲讽 > 其余
@@ -2467,11 +2496,19 @@ function strategySuffixFor(ctx: LearningAdviceContext | undefined, category: 'mu
   const label = category === 'trade_face'
     ? (choice === 'clear' ? '先解场' : '先打脸')
     : category === 'mulligan'
-      ? (choice === 'keep' ? '留牌' : '换牌')
-      : (choice === 'commit' ? '交资源牌' : '保留资源牌');
+      ? (choice === 'keep' ? '选择留牌' : '选择换掉')
+      : (choice === 'commit' ? '交出资源牌' : '保留资源牌');
   return label + '路线 ' + st.games + ' 局 ' + st.wins + ' 胜 ' + st.losses + ' 负'
     + (st.ties ? ' ' + st.ties + ' 平' : '') + (st.unknown ? ' ' + st.unknown + ' 未知' : '')
     + '（仅观察、非因果、样本量 ' + st.games + '）';
+}
+
+function pickLearningTrade(trades: readonly TradeOption[]): TradeOption | undefined {
+  const indexed = trades
+    .map((t, i) => ({ t, i }))
+    .filter(({ t }) => t.kills && t.score >= TRADE_MIN_SCORE && t.score > 0);
+  indexed.sort((a, b) => b.t.score - a.t.score || a.i - b.i);
+  return indexed[0]?.t;
 }
 
 function learningResourcePreference(opts: AdviceOptions): { choice: 'commit' | 'hold'; type: string | null } | null {
@@ -2511,7 +2548,7 @@ function applyAdviceLearning(
   lethalNow: boolean,
   dangerNow: boolean,
   threatEnemyAttack: number,
-): { lead?: string; conflict?: string } {
+): { lead?: string; conflict?: string; usedEvidence?: string[] } {
   const ctx = opts.learning;
   if (!ctx?.enabled || !(ctx.notes?.length || ctx.scenarios?.length)) return {};
   const trade = findLearningScenario(ctx, 'trade_face');
@@ -2523,6 +2560,15 @@ function applyAdviceLearning(
     const conflict = `偏好参考：${line}；但这回合${lethalNow ? '能斩杀，先斩杀，偏好不覆盖斩杀。' : '有生存危险，先按上面的安全处理，偏好不覆盖生存。'}`;
     return { conflict };
   }
+  // lead 中嵌入的短证据最多 2 条；同一句/互相包含的句子只计一次，剩余名额留给 learningNotes。
+  const usedEvidence: string[] = [];
+  const takeEvidence = (s: string): boolean => {
+    if (!s) return false;
+    if (usedEvidence.some((u) => u === s || u.includes(s) || s.includes(u))) return false;
+    if (usedEvidence.length >= 2) return false;
+    usedEvidence.push(s);
+    return true;
+  };
   const leads: string[] = [];
   const swings = swingsOf(snapshot.me);
   const faceAtk = swings.reduce((n, x) => n + x, 0);
@@ -2533,15 +2579,19 @@ function applyAdviceLearning(
     const line = learningPrefLine('trade_face', q);
     const st = strategySuffixFor(ctx, 'trade_face', q.choice);
     if (q.choice === 'face') {
-      if (faceLegal) {
-        leads.push(`按你的习惯（${line}）：这回合对面没有嘲讽挡脸，${faceAtk} 点可攻击力直接打脸${st ? `；${st}` : ''}。`);
-      } else {
-        leads.push(`偏好是${line}，但对面有嘲讽挡脸，打不到脸；仍按合法解场/过墙走。`);
+      if (takeEvidence(line)) {
+        const useSt = st ? takeEvidence(st) : false;
+        if (faceLegal) {
+          leads.push(`按你的习惯（${line}）：这回合对面没有嘲讽挡脸，${faceAtk} 点可攻击力直接打脸${useSt ? `；${st}` : ''}。`);
+        } else {
+          leads.push(`偏好是${line}，但对面有嘲讽挡脸，打不到脸；仍按合法解场/过墙走。`);
+        }
       }
     } else if (q.choice === 'clear') {
-      const best = trades.filter((t) => t.kills && t.score >= TRADE_MIN_SCORE && t.score > 0).sort((a, b) => b.score - a.score)[0];
-      if (best) {
-        leads.push(`按你的习惯（${line}）：先换：${best.text}。换完对面场攻剩 ${Math.max(0, threatEnemyAttack - best.theirs.atk)}。${st ? `${st}。` : ''}`);
+      const best = pickLearningTrade(trades);
+      if (best && takeEvidence(line)) {
+        const useSt = st ? takeEvidence(st) : false;
+        leads.push(`按你的习惯（${line}）：先换：${best.text}。换完对面场攻剩 ${Math.max(0, threatEnemyAttack - best.theirs.atk)}。${useSt ? `${st}。` : ''}`);
       }
     }
   }
@@ -2552,15 +2602,18 @@ function applyAdviceLearning(
     const prefType = learningResourcePreference(opts)?.type ?? null;
     const feasible = hand.filter((c) => c.playable && !c.isCoin && handResourceTypes(c).length);
     const preferred = (prefType ? feasible.find((c) => handResourceTypes(c).includes(prefType)) : undefined) ?? feasible[0];
-    if (q.choice === 'commit' && preferred) {
-      leads.push(`按你的习惯（${line}）：这回合可考虑先交出资源牌「${preferred.name ?? preferred.cardId}」${st ? `；${st}` : ''}。`);
-    } else if (q.choice === 'hold' && hand.some((c) => handResourceTypes(c).length)) {
-      leads.push(`按你的习惯（${line}）：这回合优先保留资源牌，不先交（除非斩杀/生存必需）${st ? `；${st}` : ''}。`);
+    if (q.choice === 'commit' && preferred && takeEvidence(line)) {
+      const useSt = st ? takeEvidence(st) : false;
+      leads.push(`按你的习惯（${line}）：这回合可考虑先交出资源牌「${preferred.name ?? preferred.cardId}」${useSt ? `；${st}` : ''}。`);
+    } else if (q.choice === 'hold' && feasible.length && takeEvidence(line)) {
+      const useSt = st ? takeEvidence(st) : false;
+      const names = feasible.map((c) => `「${c.name ?? c.cardId}」`).join('、');
+      leads.push(`按你的习惯（${line}）：这回合优先保留资源牌${names}（除非斩杀/生存必需）${useSt ? `；${st}` : ''}。`);
     }
   }
   if (leads.length) {
     candidates.unshift(leads[0]);
-    return { lead: leads.join(' ') };
+    return { lead: leads.join(' '), usedEvidence };
   }
   return {};
 }
@@ -2639,7 +2692,7 @@ export function briefAdvice(snapshot: GameSnapshot, opts: AdviceOptions = {}): B
         text = base.text + '（偏好参考：' + line + (st ? '；' + st : '') + '）';
       } else {
         const a = advise(snapshot, opts);
-        const best = a.trades.find((t) => t.kills && t.score >= TRADE_MIN_SCORE && t.score > 0);
+        const best = pickLearningTrade(a.trades);
         if (best) {
           const st = strategySuffixFor(ctx, 'trade_face', 'clear');
           if (st) usedLines.push(st);

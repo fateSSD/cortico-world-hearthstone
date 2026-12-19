@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import definition from '../src/index.ts';
 import { HearthstoneWorld } from '../src/world.ts';
-import { briefAdvice, renderAdvice, advise } from '../src/advice.ts';
+import { briefAdvice, renderAdvice, advise, tradeOptions } from '../src/advice.ts';
 import { visibleStateFromSnapshot, PowerLogParser } from '../src/parser.ts';
 import {
   LearningStore, aggregateLearning, buildLearningAdviceContext, classifyDecisions, emptyLearningData,
@@ -191,8 +191,11 @@ test('最多注入 2 条短证据；策略 9 局不展示、10 局展示且注�
   const text = briefAdvice(SNAP_TRADE, { learning: ctxAll }).text;
   assert.ok((text.match(/你近 5 局|你近 10 局/g) ?? []).length <= 1, '偏好证据只出现一次');
   const full = advise(SNAP_TRADE, { learning: ctxAll });
-  assert.ok((full.learningNotes ?? []).length <= 2);
-  assert.match(renderAdvice(full, SNAP_TRADE), /【学习依据】/);
+  assert.ok(full.learningLead && /你近 10 局/.test(full.learningLead) && /先解场路线/.test(full.learningLead));
+  assert.equal((full.learningNotes ?? []).length, 0, 'lead 已用满 2 条短证据，依据区不重复');
+  const fullRendered = renderAdvice(full, SNAP_TRADE);
+  assert.equal((fullRendered.match(/你近 10 局/g) ?? []).length, 1, '同一偏好句只出现一次');
+  assert.equal((fullRendered.match(/先解场路线/g) ?? []).length, 1, '同一策略句只出现一次');
 
   // 9 局同路线：即使偏好达标也不展示路线
   const nine = dataWith(SNAP_TRADE, 'clear', 9);
@@ -280,7 +283,7 @@ test('资源偏好接线：commit 时可行资源牌前置，hold 时资源牌�
   assert.equal(withHold.text.includes('寒冰箭'), false, 'hold 且有非资源可出时不应把寒冰箭排进按费打');
   assert.match(withHold.text, /偏好参考：.*保留资源牌/);
 
-  // 手里只剩资源牌 + hold：不劝先交，回落 idle，只附证据
+  // 手里唯一可打的只有资源牌 + hold：明确说按习惯保留资源牌 X（不写没牌可打），完整工具候选/lead 一致
   const onlyRes = snap(
     side({ health: 25, mana: 4, manaMax: 4, handCards: [{ id: 2, cardId: 'CS2_024', name: '寒冰箭', cost: 2, prepared: false, poweredUp: false }] }),
     side({ isLocal: false, heroClass: '战士', health: 20 }),
@@ -289,9 +292,20 @@ test('资源偏好接线：commit 时可行资源牌前置，hold 时资源牌�
   onlyData.facts[4] = { ...onlyData.facts[4], actions: [{ ...onlyData.facts[4].actions[0], kind: 'play', cardId: 'CS2_024', cardName: '寒冰箭', entityId: 2 }] };
   const ctxOnlyHold = buildLearningAdviceContext(onlyData, SETTINGS, SCOPE, visibleStateFromSnapshot(onlyRes));
   const onlyHold = briefAdvice(onlyRes, { learning: ctxOnlyHold });
-  assert.equal(onlyHold.kind, 'idle');
+  assert.equal(onlyHold.kind, 'hold');
   assert.equal(onlyHold.text.includes('按费打:寒冰箭'), false);
-  assert.match(onlyHold.text, /保留资源牌/);
+  assert.equal(onlyHold.text.includes('没牌可打'), false, '手里有可打资源牌，只是偏好保留，不能说没牌可打');
+  assert.match(onlyHold.text, /保留资源牌 寒冰箭/);
+  assert.equal(onlyHold.text.includes('除非斩杀/生存必需'), true);
+  const fullOnlyHold = advise(onlyRes, { learning: ctxOnlyHold });
+  assert.match(fullOnlyHold.learningLead ?? '', /保留资源牌「寒冰箭」/);
+  assert.equal((fullOnlyHold.learningLead ?? '').includes('除非斩杀/生存必需'), true);
+  assert.equal(fullOnlyHold.candidates.some((c) => c.startsWith('打得出的牌')), false, '唯一可打的是资源牌时不得列成可出推荐');
+  const renderOnlyHold = renderAdvice(fullOnlyHold, onlyRes);
+  assert.equal(renderOnlyHold.includes('打得出的牌'), false);
+  assert.equal(renderOnlyHold.includes('没牌可打'), false);
+  assert.match(renderOnlyHold, /保留资源牌「寒冰箭」/);
+  // 资源 hold + 斩杀/危险仍不被覆盖（见下方 lethal/danger 断言）
 
   // 斩杀/危险仍不被资源偏好覆盖
   const dangerRes = snap(
@@ -1077,6 +1091,8 @@ test('完整建议工具与简报一致：空画像不变；相反偏好调整�
   assert.match(renderedFace, /【按你的习惯优先】/);
   assert.ok(renderedFace.indexOf('直接打脸') < renderedFace.indexOf('有利交换'), '偏好打脸方案必须排在交换候选前');
   assert.equal(fullFace.candidates[0].startsWith('先换'), false);
+  assert.equal((fullFace.learningNotes ?? []).length, 0, '偏好句已进入 lead，notes 不再重复');
+  assert.equal((renderedFace.match(/你近 5 局类似局面/g) ?? []).length, 1, '同一偏好证据句子只出现一次');
 
   // 4/5 先解场偏好：完整工具首选先换
   const clearData = dataWith(SNAP_TRADE, 'clear', 5);
@@ -1103,8 +1119,9 @@ test('完整建议工具与简报一致：空画像不变；相反偏好调整�
   const ctxHold = buildLearningAdviceContext(holdData, SETTINGS, SCOPE, visibleStateFromSnapshot(SNAP_RESOURCE));
   const fullHold = advise(SNAP_RESOURCE, { learning: ctxHold });
   const holdList = fullHold.candidates.find((c) => c.startsWith('打得出的牌') || c.startsWith('打得出的牌 ')) ?? '';
-  assert.ok(holdList.indexOf('冰风雪人') < holdList.indexOf('寒冰箭'), 'hold 候选列表资源牌后置');
-  assert.match(fullHold.learningLead ?? '', /保留资源牌/);
+  assert.ok(holdList.includes('冰风雪人'), 'hold 且有非资源可打时仍列非资源');
+  assert.equal(holdList.includes('寒冰箭'), false, 'hold 且非资源可打时不再把资源牌列进可出推荐');
+  assert.match(fullHold.learningLead ?? '', /保留资源牌「寒冰箭」/);
 
   // 斩杀优先：偏好不覆盖斩杀
   const lethalFace = dataWith(SNAP_LETHAL, 'face', 5);
@@ -1124,6 +1141,89 @@ test('完整建议工具与简报一致：空画像不变；相反偏好调整�
   assert.equal(fullDanger.learningLead, undefined);
   assert.ok((fullDanger.learningNotes ?? []).some((n) => /偏好不覆盖生存/.test(n)));
   assert.match(briefAdvice(SNAP_DANGER, { learning: ctxDanger }).text, /^危险:/);
+});
+
+test('advise 证据去重与上限：lead 已含偏好/策略则 notes 过滤，render 同一句只出现一次且合计 ≤2；额外证据只补 1 条', () => {
+  // 10 局全先解场：偏好 + 策略都进 lead，notes 为空，合计 2 条短证据且各出现一次
+  const data = dataWith(SNAP_TRADE, 'clear', 10, ['won', 'won', 'won', 'won', 'won', 'won', 'lost', 'lost', 'tied', 'unknown']);
+  const ctx = buildLearningAdviceContext(data, SETTINGS, SCOPE, visibleStateFromSnapshot(SNAP_TRADE));
+  assert.equal(ctx.notes.length, 2);
+  const full = advise(SNAP_TRADE, { learning: ctx });
+  assert.ok(full.learningLead && full.learningLead.includes('你近 10 局') && full.learningLead.includes('先解场路线'));
+  assert.equal((full.learningNotes ?? []).length, 0);
+  const rendered = renderAdvice(full, SNAP_TRADE);
+  assert.equal((rendered.match(/你近 10 局类似局面/g) ?? []).length, 1);
+  assert.equal((rendered.match(/先解场路线/g) ?? []).length, 1);
+  const evidenceLines = `${full.learningLead ?? ''}\n${(full.learningNotes ?? []).join('\n')}`
+    .split(/\n|；/).filter((s) => /你近 \d+ 局类似局面|路线 \d+ 局/.test(s));
+  assert.ok(evidenceLines.length <= 2, 'learningLead + learningNotes 合计短证据不超过 2 条');
+
+  // 偏好 5 局（无策略）只占 1 条预算：ctx 如果多带 1 条证据，notes 最多再补 1 条，且偏好句不重复
+  const faceData = dataWith(SNAP_TRADE, 'face', 5);
+  faceData.facts[4] = { ...faceData.facts[4], actions: [{ ...faceData.facts[4].actions[0], targetKind: 'minion', targetEntityId: 2 }] };
+  const ctxFace = buildLearningAdviceContext(faceData, SETTINGS, SCOPE, visibleStateFromSnapshot(SNAP_TRADE));
+  const ctxExtra = { ...ctxFace, notes: [...ctxFace.notes, '额外观察证据：仅观察、非因果、样本量 10'] };
+  const fullExtra = advise(SNAP_TRADE, { learning: ctxExtra });
+  assert.ok(fullExtra.learningLead?.includes('先打脸'));
+  assert.equal((fullExtra.learningNotes ?? []).length, 1, 'lead 用 1 条，notes 最多补 1 条（合计 ≤2）');
+  assert.equal(fullExtra.learningNotes[0], '额外观察证据：仅观察、非因果、样本量 10');
+  const renderExtra = renderAdvice(fullExtra, SNAP_TRADE);
+  assert.equal((renderExtra.match(/你近 5 局类似局面/g) ?? []).length, 1);
+  assert.equal(renderExtra.includes('额外观察证据'), true);
+  assert.equal(renderExtra.includes('【学习依据】'), true);
+
+  // 资源 10 局 commit：偏好与策略标签严格对齐，策略句也只在 lead 出现一次
+  const resData = dataWithResource(SNAP_RESOURCE, 'commit', 10);
+  const ctxRes = buildLearningAdviceContext(resData, SETTINGS, SCOPE, visibleStateFromSnapshot(SNAP_RESOURCE));
+  const fullRes = advise(SNAP_RESOURCE, { learning: ctxRes });
+  assert.ok(fullRes.learningLead?.includes('你近 10 局') && fullRes.learningLead?.includes('交出资源牌路线 10 局'));
+  assert.equal((fullRes.learningNotes ?? []).length, 0);
+  const renderRes = renderAdvice(fullRes, SNAP_RESOURCE);
+  assert.equal((renderRes.match(/你近 10 局类似局面/g) ?? []).length, 1);
+  assert.equal((renderRes.match(/交出资源牌路线 10 局/g) ?? []).length, 1);
+
+  // 暂停：即使带着达标上下文，完整工具输出也与无学习旧版逐字一致
+  const pausedCtx = { ...ctx, enabled: false };
+  const fullPaused = advise(SNAP_TRADE, { learning: pausedCtx });
+  assert.deepEqual(fullPaused, advise(SNAP_TRADE));
+  assert.equal(renderAdvice(fullPaused, SNAP_TRADE), renderAdvice(advise(SNAP_TRADE), SNAP_TRADE));
+  assert.equal(fullPaused.learningLead, undefined);
+  assert.equal(fullPaused.learningNotes, undefined);
+});
+
+const SNAP_MULTI_TRADE = snap(
+  side({
+    health: 25, mana: 4, manaMax: 4,
+    minions: [
+      minion({ id: 1, name: '甲兵', cardId: 'M1', atk: 2, health: 2 }),
+      minion({ id: 2, name: '乙兵', cardId: 'M2', atk: 5, health: 5 }),
+    ],
+  }),
+  side({
+    isLocal: false, heroClass: '战士', health: 20,
+    minions: [
+      minion({ id: 2, name: '小卒', cardId: 'E1', atk: 1, health: 1 }),
+      minion({ id: 3, name: '大怪', cardId: 'E2', atk: 4, health: 4 }),
+    ],
+  }),
+);
+
+test('交易偏好 clear 选牌一致：多笔可行交换时 brief 与 advise.learningLead 指向同一笔（同一 helper 门槛与排序）', () => {
+  const trades = tradeOptions(SNAP_MULTI_TRADE);
+  const passing = trades.filter((t) => t.kills && t.score >= 8 && t.score > 0);
+  assert.ok(passing.length >= 2, '场景应有多笔达分交换');
+  const expected = [...passing].sort((a, b) => b.score - a.score)[0];
+  assert.ok(expected?.text);
+  const data = dataWith(SNAP_MULTI_TRADE, 'clear', 5);
+  data.facts[4] = { ...data.facts[4], actions: [{ ...data.facts[4].actions[0], targetKind: 'hero', targetEntityId: 99 }] };
+  const ctx = buildLearningAdviceContext(data, SETTINGS, SCOPE, visibleStateFromSnapshot(SNAP_MULTI_TRADE));
+  const brief = briefAdvice(SNAP_MULTI_TRADE, { learning: ctx });
+  const full = advise(SNAP_MULTI_TRADE, { learning: ctx });
+  assert.equal(brief.kind === 'trade' || brief.text.includes('先换'), true);
+  assert.equal(brief.text.includes(expected.text), true, 'brief clear 偏好应指向统一 helper 选出的最高分交换');
+  assert.equal((full.learningLead ?? '').includes(expected.text), true, 'advise.learningLead 应指向同一笔交换');
+  assert.match(brief.text, /按你的习惯/);
+  assert.match(full.learningLead ?? '', /按你的习惯/);
 });
 
 test('解析播报方案不泄漏原文：只抽结构化牌名/动作/目标名', () => {
