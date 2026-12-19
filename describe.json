@@ -531,6 +531,45 @@
         "zh": "双模式本地查卡：检索传统卡牌与战棋随从/酒馆法术/畸变/饰品/任务/伙伴精确文本。",
         "en": "Unified offline card & Battlegrounds mechanic lookup."
       }
+    },
+    {
+      "name": "hearthstone_learning",
+      "description": "【仅传统对战使用】Local match learning and play-style profile. Records are kept on this machine only: no chat text, no opponent nickname/BattleTag, no account credentials, no upload. Actions: status (default) shows whether learning is enabled, how many eligible full matches were observed since enabling, how many preferences/strategy routes are qualified, and recent games (time, classes, result, turns, gameId; no nicknames); evidence shows the actual counts, thresholds, grouping keys (user/mode/deck fingerprint/opponent class/version), and notes on excluded or isolated buckets; review shows one factual advice-vs-action divergence and one next-time suggestion for the latest or given game; exclude / include hide or restore one game by gameId and recompute immediately (the stored fact stays); rebuild recomputes aggregates from retained facts; clear requires confirm=true (without it only returns a confirmation prompt). Samples require at least 5 distinct games in the same scenario and a 70% share for a preference; strategy routes need at least 10 games and are observational only. If no sample reaches the threshold, nothing is injected into advice.",
+      "parameters": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "type": "string",
+            "enum": [
+              "status",
+              "evidence",
+              "review",
+              "exclude",
+              "include",
+              "rebuild",
+              "clear"
+            ],
+            "description": "Operation to perform. Defaults to status."
+          },
+          "gameId": {
+            "type": "string",
+            "description": "For exclude/include/review: the stable game id shown by status (hashed, no player names)."
+          },
+          "confirm": {
+            "type": "boolean",
+            "description": "For clear: must be true to actually clear all learning data; without it only shows a confirmation prompt."
+          }
+        }
+      },
+      "tags": [
+        "read",
+        "write"
+      ],
+      "summary": {
+        "zh": "对局学习与打法画像：查看学习状态/依据、复盘对照、按 gameId 排除或恢复、重算与二次确认清空（本地保存，不含聊天全文/昵称）。",
+        "en": "Local match learning and play-style profile: status/evidence/review, exclude or restore a game by id, rebuild, and confirmed clear."
+      }
     }
   ],
   "events": [

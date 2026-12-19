@@ -474,9 +474,57 @@ export interface GameSnapshot {
   boardAttack: { mine: number; theirs: number };
   /** 对局模式元数据（GameType / FormatType / ScenarioID）。 */
   meta?: GameMeta;
+  /** 本地玩家在日志里的 playerId(数值)。 */
+  localPlayerId?: number;
+  /** 谁认输（仅从 PLAYSTATE=CONCEDED 事实读出，不猜动机）。 */
+  concededBy?: 'me' | 'opponent' | null;
+  /** 结束方式：正常结算 / 对方认输 / 我方认输 / 未知。 */
+  endedBy?: 'normal' | 'opponent_conceded' | 'self_conceded' | 'unknown';
 }
 
 export type ActionKind = 'play' | 'attack' | 'death' | 'hero-power' | 'weapon';
+
+export type ActionSourceKind = 'player_hand' | 'auto_cast' | 'generated' | 'unknown';
+
+/** 学习用的「决策前可见局面」：只含当时双方可见信息，不含任何玩家名/账号。 */
+export interface VisibleMinionState {
+  id: number;
+  cardId: string;
+  name: string;
+  atk: number;
+  health: number;
+  taunt?: boolean;
+  canAttack?: boolean;
+  stealth?: boolean;
+}
+
+export interface VisibleHandCardState {
+  id: number;
+  cardId: string;
+  name: string;
+  cost: number;
+  created?: boolean;
+}
+
+export interface DecisionState {
+  turn: number;
+  isMyTurn: boolean;
+  step: string;
+  myMana: number;
+  myManaMax: number;
+  myHealth: number;
+  myArmor: number;
+  oppHealth: number;
+  oppArmor: number;
+  myHeroAttack: number;
+  myHeroCanAttack: boolean;
+  myHand: VisibleHandCardState[];
+  myBoard: VisibleMinionState[];
+  oppBoard: VisibleMinionState[];
+  oppHandCount: number;
+  myDeckCount: number;
+  oppDeckCount: number;
+}
 
 export interface ActionRecord {
   seq: number;
@@ -484,6 +532,12 @@ export interface ActionRecord {
   who: 'me' | 'opponent' | 'unknown';
   kind: ActionKind;
   text: string;
+  /** 动作发生处日志行的时间戳(HH:MM:SS.mmm)，用于播报/动作先后顺序。 */
+  logTime?: string;
+  /** 扩展观测到这条动作的墙钟时刻(ISO)，实时对局中用于对照播报先后。 */
+  observedAt?: string;
+  /** 出牌/攻击前的可见局面。 */
+  stateBefore?: DecisionState;
   /**
    * 这一步涉及的牌的 cardId / 费用 / 身材。
    *
@@ -506,6 +560,20 @@ export interface ActionRecord {
   cost?: number;
   atk?: number;
   health?: number;
+  /** 动作涉及卡牌的名字（从日志实体/卡表取，不含玩家名）。 */
+  cardName?: string;
+  /** 目标实体 id（攻击 / 指向目标的出牌）。 */
+  targetEntityId?: number;
+  /** 目标卡牌 id。 */
+  targetCardId?: string;
+  /** 目标名称（卡名/英雄）。 */
+  targetName?: string;
+  /** 目标类别：英雄或随从。 */
+  targetKind?: 'hero' | 'minion' | 'other';
+  /** 动作来源：手牌主动打出 / 自动施放 / 衍生物 / 未知。 */
+  actionSource?: ActionSourceKind;
+  /** 是否自动施放（非玩家主动选择）。 */
+  autoCast?: boolean;
   /** 是否由其他牌衍生/发现/偷取而来。 */
   created?: boolean;
   /** 衍生来源卡名（如有）。 */
@@ -743,6 +811,15 @@ export class PowerLogParser {
   /** 一局内已报过的告警 id,换局时清空。 */
   public firedAlerts = new Set<string>();
   private gameMeta: GameMeta = { gameType: '', formatType: '', scenarioId: 0 };
+  /** 最近一条带时间戳的日志行时刻(HH:MM:SS.mmm)。 */
+  private lastLogTime = '';
+  /** 本局 CREATE_GAME 行自带的时间戳，用作稳定对局指纹的一部分。 */
+  private createLogTs = '';
+  /** 换牌窗口的起手牌实体（只记本地玩家、只记一次）。 */
+  private mulliganOpening: { entityId: number; cardId: string; name: string; cost: number }[] | null = null;
+  /** 换牌结束后每张起手牌是留还是换掉（按实体 ZONE 事实核验）。 */
+  private mulliganResolved: { entityId: number; cardId: string; name: string; cost: number; kept: boolean }[] | null = null;
+  private mulliganFirst: boolean | null = null;
   private diag: Diagnostics = {
     lines: 0, powerLines: 0, unmatchedLines: 0, unmatchedSamples: [],
     tagChanges: 0, nameTags: 0, unmappedNames: 0, unmappedSamples: [], localPlayerId: null, localDetectedBy: 'default',
@@ -802,6 +879,7 @@ export class PowerLogParser {
     this.winnerIsLocal = null;
     this.outcomeKind = null;
     this.playStates.clear();
+    this.concededPlayers.clear();
     this.detectedLocalId = null;
     this.numberedCurrentPlayer = 0;
     this.nameToPlayer.clear();
@@ -811,6 +889,11 @@ export class PowerLogParser {
     this.localName = null;
     this.firedAlerts.clear();
     this.gameMeta = { gameType: '', formatType: '', scenarioId: 0 };
+    this.lastLogTime = '';
+    this.createLogTs = '';
+    this.mulliganOpening = null;
+    this.mulliganResolved = null;
+    this.mulliganFirst = null;
   }
 
   get inGame(): boolean {
@@ -847,8 +930,10 @@ export class PowerLogParser {
       const m = LINE_RE.exec(line);
       if (!m) continue;
       this.diag.powerLines += 1;
+      this.lastLogTime = m[1];
       this.handle(m[2]);
     }
+    this.detectMulligan();
 
     if (before !== this.actions.length) delta.newActions = this.actions.slice(before);
     delta.turnChanged = this.turn !== turnBefore;
@@ -862,9 +947,11 @@ export class PowerLogParser {
     if (!text) return;
 
     if (text === 'CREATE_GAME') {
+      const createLogTs = this.lastLogTime;
       this.reset();
       this.sawCreateGame = true;
       this.createdThisBatch = true;
+      this.createLogTs = createLogTs;
       this.startedAt = this.now();
       return;
     }
@@ -1312,17 +1399,25 @@ export class PowerLogParser {
    * 判定被推到「有人真的来问结果」的时刻,时序问题就消失了。
    */
   private readonly playStates = new Map<number, string>();
+  /** 曾经出现 PLAYSTATE=CONCEDED 的 playerId（后续 LOST 覆盖 playStates 也不能抹掉认输事实）。 */
+  private readonly concededPlayers = new Set<number>();
 
   private checkEndState(): void {
     // 名字形式的桶已经按 playerId 存好:两个玩家都扫一遍
     for (const pid of [1, 2]) {
       const state = this.tagsByPlayer[pid - 1]?.['PLAYSTATE'];
-      if (state && state !== 'PLAYING' && state !== 'UNKNOWN') this.playStates.set(pid, state);
+      if (state && state !== 'PLAYING' && state !== 'UNKNOWN') {
+        this.playStates.set(pid, state);
+        if (state === 'CONCEDED') this.concededPlayers.add(pid);
+      }
     }
     // 数字形式(玩家实体上的标签)兜底
     for (const [entityId, playerId] of this.playerOfEntity) {
       const state = tag(this.entities.get(entityId), 'PLAYSTATE');
-      if (state && state !== 'PLAYING' && state !== 'UNKNOWN') this.playStates.set(playerId, state);
+      if (state && state !== 'PLAYING' && state !== 'UNKNOWN') {
+        this.playStates.set(playerId, state);
+        if (state === 'CONCEDED') this.concededPlayers.add(playerId);
+      }
     }
     if (this.playStates.size) {
       this.ended = true;
@@ -1386,20 +1481,57 @@ export class PowerLogParser {
 
     if (blockType === 'ATTACK') {
       const targetLabel = target ? this.labelFor(target) : '';
-      this.record('attack', entityId, null, targetLabel ? `${labelOf(entity)} 攻击 ${targetLabel}` : `${labelOf(entity)} 发起攻击`);
+      const stateBefore = this.captureVisibleState();
+      const targetId = target ? (this.resolveRef(target) ?? target.id ?? null) : null;
+      const targetEntity = targetId !== null ? this.entities.get(targetId) : undefined;
+      const targetCardId = targetEntity?.cardId || target?.cardId;
+      const targetCardType = targetEntity ? tag(targetEntity, 'CARDTYPE') : undefined;
+      const targetKind: ActionRecord['targetKind'] = targetId !== null && targetId > 0
+        ? (targetCardType === 'HERO' || /^HERO_/i.test(targetCardId ?? '') ? 'hero' : targetCardType === 'MINION' ? 'minion' : 'other')
+        : undefined;
+      this.record('attack', entityId, null, targetLabel ? `${labelOf(entity)} 攻击 ${targetLabel}` : `${labelOf(entity)} 发起攻击`, {
+        ...(entity?.cardId ? { cardId: entity.cardId } : {}),
+        cardName: entity ? labelOf(entity) : undefined,
+        ...(targetId !== null && targetId > 0 ? { targetEntityId: targetId } : {}),
+        ...(targetCardId ? { targetCardId } : {}),
+        ...(targetLabel ? { targetName: targetLabel } : {}),
+        ...(targetKind ? { targetKind } : {}),
+        ...(stateBefore ? { stateBefore } : {}),
+      });
       return;
     }
 
     const cardType = tag(entity, 'CARDTYPE');
     if (cardType === 'HERO_POWER' || (!entity?.cardId && tag(entity, 'ZONE') === 'PLAY')) {
-      this.record('hero-power', entityId, null, `${labelOf(entity)} 使用英雄技能`);
+      const stateBefore = this.captureVisibleState();
+      this.record('hero-power', entityId, null, `${labelOf(entity)} 使用英雄技能`, {
+        cardName: entity ? labelOf(entity) : undefined,
+        ...(stateBefore ? { stateBefore } : {}),
+      });
       return;
     }
     if (entity) {
       entity.everPlayed = true;
       if (entity.playedTurn === undefined) entity.playedTurn = this.turn;
     }
+    const stateBefore = this.captureVisibleState();
+    // 判来源必须用出牌**之前**的 ZONE：BLOCK_START 实体引用里带着 zone，或实体表里还是 HAND。
+    // 真实日志里自动施放/光环触发的 PLAY 块，实体此时不在 HAND 而在 PLAY/SETASIDE 等区。
+    const zoneBefore = (ref?.zone ?? tag(entity, 'ZONE') ?? '').toUpperCase();
+    const createdBefore = entity ? this.isEntityCreated(entity) : false;
+    const actionSource: ActionSourceKind = zoneBefore === 'HAND'
+      ? (createdBefore ? 'generated' : 'player_hand')
+      : (zoneBefore === '' ? 'unknown' : (zoneBefore === 'PLAY' || zoneBefore === 'SETASIDE' || zoneBefore === 'DECK' || zoneBefore === 'GRAVEYARD' ? 'auto_cast' : 'unknown'));
+    const autoCast = actionSource === 'auto_cast';
+    const targetId = target ? (this.resolveRef(target) ?? target.id ?? null) : null;
+    const targetEntity = targetId !== null ? this.entities.get(targetId) : undefined;
+    const targetCardId = targetEntity?.cardId || target?.cardId;
+    const targetCardType = targetEntity ? tag(targetEntity, 'CARDTYPE') : undefined;
+    const targetKind: ActionRecord['targetKind'] | undefined = targetId !== null && targetId > 0
+      ? (targetCardType === 'HERO' || /^HERO_/i.test(targetCardId ?? '') ? 'hero' : targetCardType === 'MINION' ? 'minion' : 'other')
+      : undefined;
     const targetLabel = target ? this.labelFor(target) : '';
+    const creatorName = entity ? this.entityCreatorName(entity) : undefined;
     this.record(
       cardType === 'WEAPON' ? 'weapon' : 'play',
       entityId,
@@ -1407,9 +1539,19 @@ export class PowerLogParser {
       `打出 ${labelOf(entity)}${targetLabel ? ` → ${targetLabel}` : ''}`,
       {
         cardId: entity?.cardId,
+        cardName: entity ? labelOf(entity) : undefined,
         cost: entity ? tagNum(entity, 'COST', 0) : undefined,
         atk: cardType === 'MINION' || cardType === 'WEAPON' ? tagNum(entity, 'ATK', 0) : undefined,
         health: cardType === 'MINION' ? tagNum(entity, 'HEALTH', 0) : undefined,
+        actionSource,
+        ...(autoCast ? { autoCast: true } : {}),
+        ...(creatorName ? { creatorName } : {}),
+        ...(targetId !== null && targetId > 0 ? { targetEntityId: targetId } : {}),
+        ...(targetCardId ? { targetCardId } : {}),
+        ...(targetLabel ? { targetName: targetLabel } : {}),
+        ...(targetKind ? { targetKind } : {}),
+        ...(createdBefore ? { created: true } : {}),
+        ...(stateBefore ? { stateBefore } : {}),
       },
     );
   }
@@ -1452,13 +1594,14 @@ export class PowerLogParser {
     entityId: number,
     who: number | null,
     text: string,
-    extra?: Pick<ActionRecord, 'cardId' | 'cost' | 'atk' | 'health' | 'created' | 'creatorName'>,
+    extra?: Partial<ActionRecord>,
   ): void {
     const playerId = who ?? this.playerIdOf(entityId);
     const localId = this.localPlayerId();
     const ent = this.entities.get(entityId);
     const created = extra?.created ?? (ent ? (this.isEntityCreated(ent) || isCoinCard(ent.cardId)) : false);
     const creatorName = extra?.creatorName ?? (ent ? this.entityCreatorName(ent) : undefined);
+    const cardNameVal = extra?.cardName ?? (ent ? (ent.name || cardName(ent.cardId) || undefined) : undefined);
     this.seq += 1;
     this.actions.push({
       seq: this.seq,
@@ -1468,11 +1611,82 @@ export class PowerLogParser {
       text,
       // 名字这一瞬间可能还没有（对手出牌常见）。留给 backfill 补，别就此定稿。
       entityId,
+      logTime: this.lastLogTime || undefined,
+      observedAt: this.now(),
       ...extra,
+      ...(cardNameVal ? { cardName: cardNameVal } : {}),
       ...(created ? { created: true } : {}),
       ...(creatorName ? { creatorName } : {}),
     });
     this.trimHistory();
+  }
+
+  /** 决策前可见局面（只含当时可见信息）。 */
+  private captureVisibleState(): DecisionState | undefined {
+    const s = this.snapshot();
+    if (!s) return undefined;
+    return visibleStateFromSnapshot(s);
+  }
+
+  /**
+   * 起手换牌事实采集。
+   *
+   * 只在本地玩家换牌状态为 INPUT 时记下起手牌实体（且只记一次）；
+   * 换牌状态变成 DONE 或进入第 2 回合后，按实体当时是否仍在 HAND 判定留/换。
+   * 没看到 INPUT（中途接入/补历史）时宁可不记，也不猜。
+   */
+  private detectMulligan(): void {
+    if (!this.sawCreateGame) return;
+    const localId = this.localPlayerId();
+    const state = (this.playerTagValue(localId, 'MULLIGAN_STATE') ?? '').toUpperCase();
+    if (this.mulliganOpening === null) {
+      if (state !== 'INPUT' && !(state === '' && this.step === 'BEGIN_MULLIGAN' && this.turn <= 1)) return;
+      const cards: { entityId: number; cardId: string; name: string; cost: number }[] = [];
+      for (const e of this.entities.values()) {
+        if (tag(e, 'ZONE') !== 'HAND') continue;
+        if (num(tag(e, 'CONTROLLER'), 0) !== localId) continue;
+        if (!e.cardId) continue;
+        cards.push({ entityId: e.id, cardId: e.cardId, name: e.name || cardName(e.cardId), cost: tagNum(e, 'COST', 0) });
+      }
+      if (cards.length < 2) return;
+      this.mulliganOpening = cards;
+      const first = this.firstPlayerId;
+      this.mulliganFirst = first === null ? null : first === localId;
+      return;
+    }
+    if (this.mulliganResolved !== null) return;
+    if (state !== 'DONE' && this.turn <= 1) return;
+    this.mulliganResolved = this.mulliganOpening.map((c) => {
+      const e = this.entities.get(c.entityId);
+      return { ...c, kept: e ? tag(e, 'ZONE') === 'HAND' : false };
+    });
+  }
+
+  /** 换牌事实（未看到完整 INPUT→后续过程时返回 null，不用于学习样本）。 */
+  mulliganFacts(): { first: boolean | null; cards: { entityId: number; cardId: string; name: string; cost: number; kept: boolean }[] } | null {
+    this.detectMulligan();
+    if (!this.mulliganOpening || !this.mulliganResolved) return null;
+    return { first: this.mulliganFirst, cards: this.mulliganResolved.map((c) => ({ ...c })) };
+  }
+
+  /** 稳定对局指纹种子：CREATE_GAME 时间戳 + 模式 + 双方英雄 + 先手 + 起手牌。不含玩家名。 */
+  identitySeed(): string {
+    const s = this.snapshot();
+    const heroes = s ? [s.me.heroCardId, s.opponent.heroCardId].join('/') : '';
+    const hand = (this.mulliganOpening ?? []).map((c) => `${c.cardId}:${c.cost}`).sort().join(',');
+    return [
+      this.createLogTs,
+      this.gameMeta.gameType,
+      this.gameMeta.formatType,
+      heroes,
+      this.firstPlayerId ?? 0,
+      hand,
+    ].join('|');
+  }
+
+  /** 全量动作（供学习事实构建；不受 historySize 截断影响学习用途）。 */
+  allActions(limit = 300): ActionRecord[] {
+    return this.recent(Math.max(1, limit));
   }
 
   /**
@@ -1498,6 +1712,7 @@ export class PowerLogParser {
       if (!name) continue;
       a.text = a.text.replace('未知的牌', name);
       if (e.cardId && !a.cardId) a.cardId = e.cardId;
+      if (!a.cardName) a.cardName = name;
     }
   }
 
@@ -1578,6 +1793,7 @@ export class PowerLogParser {
     // 落地几十毫秒后才有。每回合都会重算快照，所以这里补最省事，也是幂等的。
     this.backfillActionNames();
     if (!this.explicitLocalId && this.detectedLocalId === null) this.detectLocalByHand();
+    this.detectMulligan();
 
     const localId = this.localPlayerId();
     const sides = new Map<number, SideState>();
@@ -1587,6 +1803,17 @@ export class PowerLogParser {
     const me = sides.get(localId) ?? this.emptySide(localId, true);
     const otherId = localId === 1 ? 2 : 1;
     const opponent = sides.get(otherId) ?? this.emptySide(otherId, false);
+    const result = this.reconcileResult(this.resultFor(), me, opponent);
+    const mineState = this.playStates.get(localId);
+    const foeState = this.playStates.get(localId === 1 ? 2 : 1);
+    const concededBy: GameSnapshot['concededBy'] = this.concededPlayers.has(localId)
+      ? 'me'
+      : this.concededPlayers.has(localId === 1 ? 2 : 1) ? 'opponent' : null;
+    const endedBy: GameSnapshot['endedBy'] = !this.ended
+      ? undefined
+      : concededBy === 'opponent' ? 'opponent_conceded'
+        : concededBy === 'me' ? 'self_conceded'
+          : (mineState === 'WON' || foeState === 'WON' || mineState === 'LOST' || foeState === 'LOST' || mineState === 'TIED' || foeState === 'TIED') ? 'normal' : 'unknown';
 
     return {
       startedAt: this.startedAt,
@@ -1596,11 +1823,14 @@ export class PowerLogParser {
       isMyTurn: this.isMyTurnNow(),
       step: this.step,
       ended: this.ended,
-      result: this.reconcileResult(this.resultFor(), me, opponent),
+      result,
       me,
       opponent,
       boardAttack: { mine: sumAttack(me), theirs: sumAttack(opponent) },
       meta: { ...this.gameMeta },
+      localPlayerId: localId,
+      concededBy,
+      ...(endedBy ? { endedBy } : {}),
     };
   }
 
@@ -2099,6 +2329,45 @@ function sumAttack(side: SideState): number {
  */
 const HUGE = 2_000_000_000;
 export const numText = (n: number): string => (n >= HUGE ? '∞' : String(n));
+
+/** 从快照抽出学习用可见局面（只含当时双方可见信息，不含玩家名）。 */
+export function visibleStateFromSnapshot(s: GameSnapshot): DecisionState {
+  const minionView = (m: MinionView): VisibleMinionState => ({
+    id: m.id,
+    cardId: m.cardId,
+    name: m.name || cardName(m.cardId) || '',
+    atk: m.atk,
+    health: m.health,
+    ...(m.taunt ? { taunt: true } : {}),
+    ...(m.canAttack ? { canAttack: true } : {}),
+    ...(m.stealth ? { stealth: true } : {}),
+  });
+  return {
+    turn: s.turn,
+    isMyTurn: s.isMyTurn,
+    step: s.step,
+    myMana: s.me.mana,
+    myManaMax: s.me.manaMax,
+    myHealth: s.me.health,
+    myArmor: s.me.armor,
+    oppHealth: s.opponent.health,
+    oppArmor: s.opponent.armor,
+    myHeroAttack: Math.max(s.me.heroAttack, s.me.weapon?.atk ?? 0),
+    myHeroCanAttack: Math.max(s.me.heroAttack, s.me.weapon?.atk ?? 0) > 0,
+    myHand: (s.me.handCards ?? []).map((c) => ({
+      id: c.id,
+      cardId: c.cardId,
+      name: c.name || cardName(c.cardId) || '',
+      cost: c.cost,
+      ...(c.created ? { created: true } : {}),
+    })),
+    myBoard: s.me.minions.map(minionView),
+    oppBoard: s.opponent.minions.map(minionView),
+    oppHandCount: s.opponent.handCount,
+    myDeckCount: s.me.deckCount,
+    oppDeckCount: s.opponent.deckCount,
+  };
+}
 
 /** 把一份快照写成给模型读的中文段落。事实为主,不带建议口吻。 */
 export function renderSnapshot(s: GameSnapshot): string {

@@ -157,6 +157,16 @@ export interface PanelStatus {
   progress?: PanelProgressView;
   /** 记牌器快照。 */
   tracker?: PanelTrackerView;
+  /** 对局学习摘要（开关与达标统计；仅传统对战）。 */
+  learning?: {
+    enabled: boolean;
+    eligibleGames: number;
+    preferenceCount: number;
+    strategyCount: number;
+    minGames: number;
+    minShare: number;
+    minStrategyGames: number;
+  };
 }
 
 export interface PanelCfg {
@@ -176,7 +186,7 @@ export interface PanelCfg {
 export function panelAdvice(
   snapshot: GameSnapshot | null,
   keepCards: string,
-  extra?: Pick<AdviceOptions, 'tracker' | 'matchupHint'>,
+  extra?: Pick<AdviceOptions, 'tracker' | 'matchupHint' | 'learning'>,
 ): PanelAdvice | null {
   if (!snapshot || snapshot.ended) return null;
   const a = briefAdvice(snapshot, { keepCards, ...extra });

@@ -100,6 +100,18 @@ export interface HearthstoneConfigSection extends WorldSection {
   diaryDir: string;
   /** 可选：双模式瘦身卡库远端 meta.json 地址（留空时不主动联网）。 */
   cardCatalogMetaUrl?: string;
+
+  /* ---------- 对局学习与打法画像 ---------- */
+  /** 传统对战本地学习开关（默认开；关=暂停：不采集新对局，也不引用已有学习结论）。 */
+  learningEnabled: boolean;
+  /** 同类场景成为偏好的最少不同对局数（默认 5：4/5 通过，3/5 不通过）。 */
+  learningMinGames: number;
+  /** 同类场景同一选择成为偏好的最低占比（默认 0.70）。 */
+  learningMinShare: number;
+  /** 每条实际路线可展示分组胜负/样本量的最少对局数（默认 10：9 不展示，10 展示）。 */
+  learningMinStrategyGames: number;
+  /** 本地滚动保留最近多少局事实（默认 200；淘汰最旧并同步重算）。 */
+  learningKeepGames: number;
 }
 
 export const HEARTHSTONE_DEFAULTS = (): HearthstoneConfigSection => ({
@@ -125,6 +137,11 @@ export const HEARTHSTONE_DEFAULTS = (): HearthstoneConfigSection => ({
   diaryEnabled: true,
   diaryDir: '',
   cardCatalogMetaUrl: '',
+  learningEnabled: true,
+  learningMinGames: 5,
+  learningMinShare: 0.70,
+  learningMinStrategyGames: 10,
+  learningKeepGames: 200,
 });
 
 /** 设置页的分组。键是 cfg 的点分路径。 */
@@ -263,6 +280,56 @@ export function hearthstoneConfigGroups(): ConfigGroup[] {
               '每局一篇，一天一个文件。'
               + '填你 OneDrive / 坚果云的同步目录就能自动上云 —— 扩展自己不做上传，交给同步盘。'
               + '换位置是这功能的意义所在：换盘、换机器都能接着读。',
+          },
+        },
+      },
+    },
+    {
+      id: 'hearthstone.learning',
+      owner: `world:${HEARTHSTONE_ID}`,
+      schema: {
+        type: 'object',
+        title: '对局学习',
+        description: '仅传统对战本地学习：从启用后的完整新局观察选择、对比播报建议、赛后复盘。无样本时行为与旧版完全一致；数据只存本地，不保存聊天全文/昵称/账号。',
+        properties: {
+          'worlds.hearthstone.learningEnabled': {
+            type: 'boolean',
+            title: '启用对局学习',
+            description: '默认开。关闭即暂停：不采集新对局、不引用已有学习结论；已有记录保留（清空请用数据清理或 hearthstone_learning clear）。',
+            default: true,
+            'x-hot': true,
+          },
+          'worlds.hearthstone.learningMinGames': {
+            type: 'integer',
+            title: '偏好最少局数',
+            description: '同类场景至少多少局（按不同对局数计）才可成为偏好。默认 5。',
+            minimum: 1,
+            maximum: 100,
+            'x-hot': true,
+          },
+          'worlds.hearthstone.learningMinShare': {
+            type: 'number',
+            title: '偏好最低占比',
+            description: '同类场景同一选择的最低占比（0–1）。默认 0.70：4/5 通过、3/5 不通过。',
+            minimum: 0.5,
+            maximum: 1,
+            'x-hot': true,
+          },
+          'worlds.hearthstone.learningMinStrategyGames': {
+            type: 'integer',
+            title: '策略展示最少局数',
+            description: '每条实际路线至少多少局才展示分组胜负与样本量（仅观察、非因果）。默认 10。',
+            minimum: 1,
+            maximum: 200,
+            'x-hot': true,
+          },
+          'worlds.hearthstone.learningKeepGames': {
+            type: 'integer',
+            title: '本地保留局数',
+            description: '滚动保留最近多少局事实，超出淘汰最旧并重算统计。默认 200。',
+            minimum: 10,
+            maximum: 1000,
+            'x-hot': true,
           },
         },
       },

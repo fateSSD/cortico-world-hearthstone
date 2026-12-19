@@ -56,6 +56,13 @@ const TEXT = {
     selfPlayBgNote: '酒馆战棋仅支持实时陪打与局面解读，不支持代打操作。',
     selfPlaySent: '叫她了 —— 等她气泡里问你',
     selfPlayFail: '没叫到，面板连不上服务端',
+    learningOn: '对局学习：开',
+    learningOff: '对局学习：暂停',
+    learningBtn: '查看学习依据',
+    learningClear: '清空学习',
+    learningConfirm: '再点一次确认清空',
+    learningCleared: '已清空学习记录',
+    learningStat: (n, p, st) => `已学 ${n} 局 · 达标偏好 ${p} · 策略 ${st}`,
     bgHero: '英雄',
     bgTier: '酒馆',
     bgGold: '金币',
@@ -161,6 +168,13 @@ const TEXT = {
     selfPlayBgNote: 'Battlegrounds only supports live commentary and board advice — auto-play is disabled.',
     selfPlaySent: 'Asked her — wait for the bubble',
     selfPlayFail: 'Could not reach the server',
+    learningOn: 'Match learning: on',
+    learningOff: 'Match learning: paused',
+    learningBtn: 'View evidence',
+    learningClear: 'Clear learning',
+    learningConfirm: 'Click again to clear',
+    learningCleared: 'Learning data cleared',
+    learningStat: (n, p, st) => `${n} games learned · ${p} preferences · ${st} routes`,
     bgHero: 'Hero',
     bgTier: 'Tier',
     bgGold: 'Gold',
@@ -525,6 +539,17 @@ function mount(ctx) {
 
   const switches = el(doc, 'div', 'hs-switches');
 
+  // 对局学习：可见开关 + 查看依据 + 二次确认清空（仅传统对战本地保存）。
+  const learningRow = el(doc, 'div', 'hs-learning');
+  const learningToggleBtn = el(doc, 'button', 'hs-mini-btn', '');
+  learningToggleBtn.type = 'button';
+  const learningEvidenceBtn = el(doc, 'button', 'hs-mini-btn', t.learningBtn);
+  learningEvidenceBtn.type = 'button';
+  const learningClearBtn = el(doc, 'button', 'hs-mini-btn', t.learningClear);
+  learningClearBtn.type = 'button';
+  const learningMsg = el(doc, 'span', 'hs-form-msg', '');
+  learningRow.append(learningToggleBtn, learningEvidenceBtn, learningClearBtn, learningMsg);
+
   // 「按谁的思路」单独一行,不进开关组:那三个是「她开不开口」,
   // 这一行是「她站在谁的立场」—— 安静模式下照样有意义。
   const voiceRow = el(doc, 'div', 'hs-voice');
@@ -630,7 +655,7 @@ function mount(ctx) {
   /* 灯说明放在最底下 —— 用户是「看到灰点、滚下来找答案」才需要它。 */
   const helpBox = lampsHelp(doc, t);
 
-  wrap.append(head, progWrap, stats, button, card, trackersGrid, voiceRow, switches, selfPlayRow, figureRow, thoughtsRow, helpBox, footer);
+  wrap.append(head, progWrap, stats, button, card, trackersGrid, voiceRow, switches, learningRow, selfPlayRow, figureRow, thoughtsRow, helpBox, footer);
 
   let busy = false;
   let lastKey = '';
@@ -1071,6 +1096,7 @@ function mount(ctx) {
     renderProgress(payload.status);
     renderStats(payload.status);
     renderSwitches(payload.status.auto);
+    renderLearning(payload.status.learning);
     renderTracker(payload.status);
     renderVoice(payload.status);
     renderThoughts(payload.status.thoughts);
@@ -1092,6 +1118,44 @@ function mount(ctx) {
    * （`force` 整格重写，包坏了靠它救）；只有「别人的包」（occupied）禁用：
    * 覆盖别人做的东西比装不上更糟。
    */
+  let learningClearArmed = false;
+  let learningClearTimer = null;
+  const renderLearning = (lv) => {
+    if (!lv) { learningRow.hidden = true; return; }
+    learningRow.hidden = false;
+    learningToggleBtn.textContent = lv.enabled ? t.learningOn : t.learningOff;
+    learningMsg.textContent = t.learningStat(lv.eligibleGames, lv.preferenceCount, lv.strategyCount);
+    if (!learningClearArmed) learningClearBtn.textContent = t.learningClear;
+  };
+  learningToggleBtn.addEventListener('click', async () => {
+    try {
+      const cur = learningToggleBtn.textContent === t.learningOn;
+      apply(await ctx.invoke('learning', [!cur]));
+    } catch (err) { showError(err); }
+  }, { signal: ctx.signal });
+  learningEvidenceBtn.addEventListener('click', async () => {
+    try {
+      const res = await ctx.invoke('learningEvidence', []);
+      if (res && res.message) learningMsg.textContent = String(res.message).replace(/\s+/g, ' · ').slice(0, 240);
+    } catch (err) { showError(err); }
+  }, { signal: ctx.signal });
+  learningClearBtn.addEventListener('click', async () => {
+    if (!learningClearArmed) {
+      learningClearArmed = true;
+      learningClearBtn.textContent = t.learningConfirm;
+      if (learningClearTimer) clearTimeout(learningClearTimer);
+      learningClearTimer = setTimeout(() => { learningClearArmed = false; learningClearBtn.textContent = t.learningClear; }, 4000);
+      return;
+    }
+    learningClearArmed = false;
+    if (learningClearTimer) clearTimeout(learningClearTimer);
+    try {
+      const res = await ctx.invoke('learningClear', [true]);
+      apply(res);
+      if (res && res.message) learningMsg.textContent = t.learningCleared;
+    } catch (err) { showError(err); }
+  }, { signal: ctx.signal });
+
   const renderFigure = (fig) => {
     if (!fig) { figureRow.hidden = true; return; }
     figureRow.hidden = false;

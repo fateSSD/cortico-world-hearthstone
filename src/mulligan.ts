@@ -15,6 +15,7 @@
  */
 import type { GameSnapshot } from './parser.ts';
 import { readHand, parseKeepCards, type AdviceOptions, type HandCardView } from './advice.ts';
+import { mulliganScenarioKey, type LearningAdviceScenario } from './learning.ts';
 
 /** 起手牌（已剔除硬币 —— 硬币是后手补偿，本来就不在可换范围里）。 */
 export function openingHand(snapshot: GameSnapshot, opts: AdviceOptions = {}): HandCardView[] {
@@ -117,6 +118,31 @@ export function mulliganPlan(snapshot: GameSnapshot, opts: AdviceOptions = {}): 
       normalKept += 1;
     }
   }
+  // 学习偏好只影响留/换的相近可行方案：按本局可见特征（先后手、费用段、是否重复、是否核心）分组，
+  // 仅当该组达到统计门槛时调整；未达阈值/无样本/暂停时保持原有输出逐字不变。
+  const dupCount = new Map<string, number>();
+  for (const c of cards) dupCount.set(c.cardId, (dupCount.get(c.cardId) ?? 0) + 1);
+  const learningLines: string[] = [];
+  const ctx = opts.learning;
+  if (ctx?.enabled && ctx.scenarios?.length) {
+    const findQualified = (key: string): LearningAdviceScenario | undefined =>
+      ctx.scenarios.find((sc) => sc.category === 'mulligan' && sc.scenarioKey === key && sc.qualified);
+    for (const card of cards) {
+      const key = mulliganScenarioKey({
+        first,
+        cost: card.cost,
+        duplicate: (dupCount.get(card.cardId) ?? 0) > 1,
+        core: card.keep === true,
+      });
+      const sc = findQualified(key);
+      if (!sc?.qualified) continue;
+      if (sc.qualified.choice === 'keep') keepSet.add(card);
+      else keepSet.delete(card);
+      const label = sc.qualified.choice === 'keep' ? '选择留牌' : '选择换掉';
+      const line = `你近 ${sc.qualified.totalGames} 局类似起手有 ${sc.qualified.games} 局${label}（${Math.round(sc.qualified.share * 100)}%）`;
+      if (!learningLines.includes(line) && learningLines.length < 2) learningLines.push(line);
+    }
+  }
   const keep = cards.filter((c) => keepSet.has(c));
   const toss = cards.filter((c) => !keepSet.has(c));
 
@@ -141,11 +167,12 @@ export function mulliganPlan(snapshot: GameSnapshot, opts: AdviceOptions = {}): 
   }
   const reasonText = reasons.length ? `（${reasons.join('；')}）` : '';
 
-  const text = !keep.length
+  const learningNote = learningLines.length ? `（学习依据：${learningLines.join('；')}；仅作相近起手参考。）` : '';
+  const text = (!keep.length
     ? `建议全换：这三张一张都撑不起前期${reasonText}。换牌找低费，别心疼。`
     : toss.length
       ? `建议留 ${keepText}，换掉 ${tossText}${reasonText}。`
-      : `建议都留着：${keepText}${reasonText}。`;
+      : `建议都留着：${keepText}${reasonText}。`) + learningNote;
 
   return { keep, toss, text };
 }

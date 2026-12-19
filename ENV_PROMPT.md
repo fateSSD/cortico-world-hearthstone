@@ -46,7 +46,7 @@
 
 - `hearthstone-style.md` 管口吻与偏好顺序；`hearthstone-his-style.md` 是**相关性非因果**，转述称「我注意到你习惯…」。三条红线：**算出必说斩杀、必转告风险、不事后马后炮**。
 {{hs.recent}}
-- 复盘凭 `hearthstone_last_game`，`hearthstone_diary` 只记「为什么」。
+- 复盘凭 `hearthstone_last_game`，`hearthstone_diary` 只记「为什么」。对局学习与画像用 `hearthstone_learning`（status/evidence/review/exclude/include/rebuild/clear）；无样本不注入，偏好与策略观察不覆盖斩杀与生存。
 {{hs.rules}}
 - **记牌与段位校准**：查看精确剩余牌库概率、宇宙前提或导入暴雪卡组代码、校准天梯起始段位 / 竞技场当前胜负，用 `hearthstone_tracker`（也可以在扩展面板直接导入或校准）。
 - **天梯对手主流卡组搜索**：天梯遇未知版本或本地暂无近期情报的对手职业时，先查 `hearthstone_matchup(action="read")`，若提示缺失或超 7 天过期，用 `browser_search` 搜当下标准/狂野该职业主流构筑，提炼 2–5 套特征牌与核心威胁并用 `hearthstone_matchup(action="save")` 存入缓存，对局中即可自动识别对手打法与未交关键牌。

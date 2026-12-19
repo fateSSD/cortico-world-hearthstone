@@ -63,7 +63,7 @@ export function composeTurnEvent(
    */
   avoid: string[] = [],
   /** 记牌器与对手主流卡组匹配等额外上下文。 */
-  extra?: Pick<AdviceOptions, 'tracker' | 'matchupHint'>,
+  extra?: Pick<AdviceOptions, 'tracker' | 'matchupHint' | 'learning'>,
 ): ComposedTurn {
   // 只认同一回合:跨回合的数字绝不能混进同一句话
   const sameTurn = latest && latest.turn === point.turn ? latest : null;

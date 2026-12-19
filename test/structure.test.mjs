@@ -98,7 +98,7 @@ test('World 能造出来,全部工具都在,并且都带 handler', () => {
   assert.equal(world.id, 'hearthstone');
   const tools = world.tools();
   const names = tools.map((t) => t.name).sort();
-  assert.deepEqual(names, ['hearthstone_advice', 'hearthstone_diary', 'hearthstone_draft', 'hearthstone_his_style', 'hearthstone_last_game', 'hearthstone_matchup', 'hearthstone_meta', 'hearthstone_plan', 'hearthstone_recent', 'hearthstone_state', 'hearthstone_style', 'hearthstone_tracker', 'hearthstone_watch', 'hs_bg_get_board', 'hs_bg_get_opponent_history', 'hs_lookup_card']);
+  assert.deepEqual(names, ['hearthstone_advice', 'hearthstone_diary', 'hearthstone_draft', 'hearthstone_his_style', 'hearthstone_last_game', 'hearthstone_learning', 'hearthstone_matchup', 'hearthstone_meta', 'hearthstone_plan', 'hearthstone_recent', 'hearthstone_state', 'hearthstone_style', 'hearthstone_tracker', 'hearthstone_watch', 'hs_bg_get_board', 'hs_bg_get_opponent_history', 'hs_lookup_card']);
   for (const t of tools) {
     assert.equal(typeof t.handler, 'function', `${t.name} 要有 handler`);
     assert.ok(t.tags.length > 0, `${t.name} 要有分类标签`);
@@ -130,10 +130,11 @@ test('扩展页:三盏灯、一块面板、三组配置、一份提示词模板'
   //
   // 2026-11-08 多出第三组「复盘日记」:日记存哪要能改(本机 / OneDrive 同步盘),
   // 那是设置页的事,不该塞进面板。
-  assert.equal(ui.config.length, 3);
+  assert.equal(ui.config.length, 4);
   assert.equal(ui.config[0].owner, 'world:hearthstone');
   assert.ok(ui.config[0].schema.properties['worlds.hearthstone.logPath'], '要能配日志路径');
-  assert.deepEqual(ui.config.map((g) => g.id), ['hearthstone.connect', 'hearthstone.advanced', 'hearthstone.diary']);
+  assert.deepEqual(ui.config.map((g) => g.id), ['hearthstone.connect', 'hearthstone.advanced', 'hearthstone.diary', 'hearthstone.learning']);
+  assert.ok(ui.config[3].schema.properties['worlds.hearthstone.learningEnabled'], '学习必须有可见开关');
   // 核心牌名单是「一次配好」的东西,跟着接入组走。
   // 机械规则读不出哪张牌是 combo 核心,必须留一个口子让他填。
   assert.ok(ui.config[0].schema.properties['worlds.hearthstone.keepCards'], '要能配核心牌名单');
