@@ -1682,6 +1682,266 @@ test('四验跨日期局键：GAME_SEED/日志会话目录区分两天同 15:18:
   } finally { rmSync(dirPath, { recursive: true, force: true }); }
 });
 
+function delayGameType(lines, fillerCount = 600) {
+  const gtIdx = lines.findIndex((l) => l.includes('GameType=GT_RANKED'));
+  const gtLine = lines[gtIdx];
+  const rest = lines.filter((_, i) => i !== gtIdx);
+  const fillers = Array.from({ length: fillerCount }, (_, i) =>
+    `D 15:18:00.0000001 GameState.DebugPrintPower() -     tag=NOISE_${i} value=1`);
+  return [rest[0], ...fillers, gtLine, ...rest.slice(1)];
+}
+
+test('五验复现一：路径已设但 GAME_SEED 晚到，CREATE_GAME+GameType 清空/暂停后 initial/非 initial 重启均 0 事实；次局/跨日可学', async () => {
+  const day1Path = join(tmpdir(), 'Hearthstone_2026_12_19_15_18_00', 'Power.log');
+  const day2Path = join(tmpdir(), 'Hearthstone_2026_12_20_15_18_00', 'Power.log');
+
+  // 清空早于 GAME_SEED
+  const dir = mkdtempSync(join(tmpdir(), 'hs-learn-r5-early-path-'));
+  try {
+    const day1 = withGameSeed(REPLAY_LINES, '139609681');
+    const day2 = withGameSeed(REPLAY_LINES, '139609682');
+    const gt = day1.findIndex((l) => l.includes('GameType=GT_RANKED'));
+    const { world: w1 } = makeWorld(dir);
+    w1.status.path = day1Path;
+    attachHost(w1, []);
+    w1.onLines(day1.slice(0, gt + 1), false);
+    await w1.chain;
+    assert.equal(w1.parser.inGame, true);
+    const tool = w1.tools().find((t) => t.name === 'hearthstone_learning');
+    await tool.handler({ action: 'clear', confirm: true }, { log: console });
+    assert.match((await tool.handler({ action: 'clear', confirm: true }, { log: console })).text, /已清空/);
+    const startKeyId = w1.parser.inGame ? (await import('../src/learning.ts')).computeGameId(w1.parser.startKey()) : '';
+    assert.ok(w1.learning.snapshotData().clearedIds.includes(startKeyId), '路径已存在但 seed 未到，必须保留 startKey 别名');
+    w1.onLines(day1.slice(gt + 1), false);
+    await w1.chain;
+    assert.equal(w1.learning.status().totalFacts, 0, '补到 GAME_SEED 的同局必须命中别名屏障');
+    for (const initial of [false, true]) {
+      const { world: w2 } = makeWorld(dir);
+      w2.status.path = day1Path;
+      attachHost(w2, []);
+      w2.onLines(day1, initial);
+      await w2.chain;
+      assert.equal(w2.learning.status().totalFacts, 0, `早清空局重启 initial=${initial} 不得复活`);
+      assert.equal(w2.learning.snapshotData().facts.length, 0);
+    }
+    // 次日同时间不同路径/seed 新局正常可学
+    const { world: w3 } = makeWorld(dir);
+    w3.status.path = day2Path;
+    attachHost(w3, []);
+    w3.onLines(day2, false);
+    await w3.chain;
+    assert.equal(w3.learning.status().totalFacts, 1);
+    assert.equal(w3.learning.status().eligibleGames, 1);
+    // 同局之后的新开局（不同 CREATE_GAME 时间戳）正常可学
+    const { world: w4 } = makeWorld(dir);
+    w4.status.path = day1Path;
+    attachHost(w4, []);
+    w4.onLines(shiftHour(day1), false);
+    await w4.chain;
+    assert.equal(w4.learning.status().totalFacts, 2);
+    assert.equal(w4.learning.status().eligibleGames, 2);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+
+  // 暂停早于 GAME_SEED（路径已设），未结算即重启 initial/非 initial 都 0；同世界续完也 0
+  const dir2 = mkdtempSync(join(tmpdir(), 'hs-learn-r5-early-pause-path-'));
+  try {
+    const day1 = withGameSeed(REPLAY_LINES, '139609683');
+    const day2 = withGameSeed(REPLAY_LINES, '139609684');
+    const gt = day1.findIndex((l) => l.includes('GameType=GT_RANKED'));
+    const { world: w1 } = makeWorld(dir2);
+    w1.status.path = day1Path;
+    attachHost(w1, []);
+    w1.onLines(day1.slice(0, gt + 1), false);
+    await w1.chain;
+    await w1.panelInvoke('main', 'learning', [false]);
+    assert.equal(existsSync(join(dir2, 'hearthstone-learning', 'barrier.json')), true);
+    await w1.panelInvoke('main', 'learning', [true]);
+    for (const initial of [false, true]) {
+      const { world: w2 } = makeWorld(dir2);
+      w2.status.path = day1Path;
+      attachHost(w2, []);
+      w2.onLines(day1, initial);
+      await w2.chain;
+      assert.equal(w2.learning.status().totalFacts, 0, `早暂停未结算重启 initial=${initial} 应 0 事实`);
+    }
+    // 续完同一局（在另一个世界以非 initial 追加剩余行）也 0
+    const { world: w3 } = makeWorld(dir2);
+    w3.status.path = day1Path;
+    attachHost(w3, []);
+    w3.onLines(day1.slice(0, gt + 1), false);
+    await w3.chain;
+    w3.onLines(day1.slice(gt + 1), false);
+    await w3.chain;
+    assert.equal(w3.learning.status().totalFacts, 0);
+    // 次日同时间新局可学
+    const { world: w4 } = makeWorld(dir2);
+    w4.status.path = day2Path;
+    attachHost(w4, []);
+    w4.onLines(day2, false);
+    await w4.chain;
+    assert.equal(w4.learning.status().totalFacts, 1);
+  } finally { rmSync(dir2, { recursive: true, force: true }); }
+});
+
+test('五验复现二：DETECTING 缓冲 7/500 行时清空或暂停也立即写屏障；续完/立即重启/续完再重启均 0，新局/跨日可学', async () => {
+  const day1Path = join(tmpdir(), 'Hearthstone_2026_12_19_15_18_00', 'Power.log');
+  const day2Path = join(tmpdir(), 'Hearthstone_2026_12_20_15_18_00', 'Power.log');
+  const delayedDay1 = delayGameType(withGameSeed(REPLAY_LINES, '139609685'), 600);
+  const delayedDay2 = delayGameType(withGameSeed(REPLAY_LINES, '139609686'), 600);
+  assert.ok(delayedDay1.slice(0, 7).every((l) => !l.includes('GameType=')));
+  assert.ok(delayedDay1.slice(0, 500).every((l) => !l.includes('GameType=')));
+
+  // 各在 7 行/500 行处清空：续完再重启 + 立即重启两种
+  for (const prefixLen of [7, 500]) {
+    const dir = mkdtempSync(join(tmpdir(), `hs-learn-r5-detect-clear-${prefixLen}-`));
+    try {
+      const { world: w1 } = makeWorld(dir);
+      w1.status.path = day1Path;
+      attachHost(w1, []);
+      w1.onLines(delayedDay1.slice(0, prefixLen), false);
+      await w1.chain;
+      assert.equal(w1.router.state, 'DETECTING');
+      assert.ok(w1.router.pendingConstructedStart()?.logTs === '15:18:00.0000000');
+      const tool = w1.tools().find((t) => t.name === 'hearthstone_learning');
+      await tool.handler({ action: 'clear', confirm: true }, { log: console });
+      assert.match((await tool.handler({ action: 'clear', confirm: true }, { log: console })).text, /已清空/);
+      assert.ok(w1.learning.snapshotData().clearedIds.length > 0, 'DETECTING 阶段也必须有键写入屏障');
+      // 续完再重启
+      w1.onLines(delayedDay1.slice(prefixLen), false);
+      await w1.chain;
+      assert.equal(w1.learning.status().totalFacts, 0, `${prefixLen} 行清空续完应 0 事实`);
+      for (const initial of [false, true]) {
+        const { world: wr } = makeWorld(dir);
+        wr.status.path = day1Path;
+        attachHost(wr, []);
+        wr.onLines(delayedDay1, initial);
+        await wr.chain;
+        assert.equal(wr.learning.status().totalFacts, 0, `${prefixLen} 行清空后续完重启 initial=${initial} 应 0`);
+      }
+      // 次日同时间不同路径新局可学
+      const { world: wd } = makeWorld(dir);
+      wd.status.path = day2Path;
+      attachHost(wd, []);
+      wd.onLines(delayedDay2, false);
+      await wd.chain;
+      assert.equal(wd.learning.status().totalFacts, 1);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+
+    // 立即重启路径（不先在旧世界续完）
+    const dirNow = mkdtempSync(join(tmpdir(), `hs-learn-r5-detect-clear-now-${prefixLen}-`));
+    try {
+      const { world: w1 } = makeWorld(dirNow);
+      w1.status.path = day1Path;
+      attachHost(w1, []);
+      w1.onLines(delayedDay1.slice(0, prefixLen), false);
+      await w1.chain;
+      const tool = w1.tools().find((t) => t.name === 'hearthstone_learning');
+      await tool.handler({ action: 'clear', confirm: true }, { log: console });
+      assert.match((await tool.handler({ action: 'clear', confirm: true }, { log: console })).text, /已清空/);
+      for (const initial of [false, true]) {
+        const { world: w2 } = makeWorld(dirNow);
+        w2.status.path = day1Path;
+        attachHost(w2, []);
+        w2.onLines(delayedDay1, initial);
+        await w2.chain;
+        assert.equal(w2.learning.status().totalFacts, 0, `${prefixLen} 行清空立即重启 initial=${initial} 应 0`);
+      }
+      const { world: w3 } = makeWorld(dirNow);
+      w3.status.path = day1Path;
+      attachHost(w3, []);
+      w3.onLines(shiftHour(delayedDay1), false);
+      await w3.chain;
+      assert.equal(w3.learning.status().totalFacts, 1, '清空后新开局仍可学');
+    } finally { rmSync(dirNow, { recursive: true, force: true }); }
+  }
+
+  // 在 7/500 行 DETECTING 处暂停（面板），续完/立即重启/新局
+  for (const prefixLen of [7, 500]) {
+    const dir = mkdtempSync(join(tmpdir(), `hs-learn-r5-detect-pause-${prefixLen}-`));
+    try {
+      const { world: w1 } = makeWorld(dir);
+      w1.status.path = day1Path;
+      attachHost(w1, []);
+      w1.onLines(delayedDay1.slice(0, prefixLen), false);
+      await w1.chain;
+      await w1.panelInvoke('main', 'learning', [false]);
+      assert.equal(existsSync(join(dir, 'hearthstone-learning', 'barrier.json')), true, 'DETECTING 暂停应立即持久屏障');
+      await w1.panelInvoke('main', 'learning', [true]);
+      w1.onLines(delayedDay1.slice(prefixLen), false);
+      await w1.chain;
+      assert.equal(w1.learning.status().totalFacts, 0, `${prefixLen} 行暂停续完应 0`);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+
+    const dir2 = mkdtempSync(join(tmpdir(), `hs-learn-r5-detect-pause-now-${prefixLen}-`));
+    try {
+      const { world: w1 } = makeWorld(dir2);
+      w1.status.path = day1Path;
+      attachHost(w1, []);
+      w1.onLines(delayedDay1.slice(0, prefixLen), false);
+      await w1.chain;
+      await w1.panelInvoke('main', 'learning', [false]);
+      // 立即重启（仍暂停中）与恢复后重启 initial/noninitial
+      const cfgStillPaused = makeWorld(dir2, { cfg: { learningEnabled: false } });
+      attachHost(cfgStillPaused.world, []);
+      cfgStillPaused.world.status.path = day1Path;
+      cfgStillPaused.world.onLines(delayedDay1, false);
+      await cfgStillPaused.world.chain;
+      assert.equal(cfgStillPaused.world.learning.status().totalFacts, 0);
+      const cfgStillPausedInit = makeWorld(dir2, { cfg: { learningEnabled: false } });
+      attachHost(cfgStillPausedInit.world, []);
+      cfgStillPausedInit.world.status.path = day1Path;
+      cfgStillPausedInit.world.onLines(delayedDay1, true);
+      await cfgStillPausedInit.world.chain;
+      assert.equal(cfgStillPausedInit.world.learning.status().totalFacts, 0);
+      for (const initial of [false, true]) {
+        const { world: w2 } = makeWorld(dir2);
+        w2.status.path = day1Path;
+        attachHost(w2, []);
+        w2.onLines(delayedDay1, initial);
+        await w2.chain;
+        assert.equal(w2.learning.status().totalFacts, 0, `${prefixLen} 行暂停立即重启 initial=${initial} 应 0`);
+      }
+      const { world: w3 } = makeWorld(dir2);
+      w3.status.path = day2Path;
+      attachHost(w3, []);
+      w3.onLines(delayedDay2, false);
+      await w3.chain;
+      assert.equal(w3.learning.status().totalFacts, 1, '待识别暂停后跨日同时间新局可学');
+    } finally { rmSync(dir2, { recursive: true, force: true }); }
+  }
+
+  // 外部 cfg=false 在首次喂入 CREATE_GAME 进入 DETECTING 时（onLines 的 router.feed 后）立即写屏障
+  const dirExt = mkdtempSync(join(tmpdir(), 'hs-learn-r5-detect-ext-'));
+  try {
+    const { world, cfg } = makeWorld(dirExt);
+    world.status.path = day1Path;
+    attachHost(world, []);
+    cfg.learningEnabled = false;
+    world.onLines(delayedDay1.slice(0, 7), false);
+    await world.chain;
+    assert.equal(world.router.state, 'DETECTING');
+    assert.equal(existsSync(join(dirExt, 'hearthstone-learning', 'barrier.json')), true, 'DETECTING 阶段外部暂停也立即写屏障');
+    cfg.learningEnabled = true;
+    world.onLines(delayedDay1.slice(7), false);
+    await world.chain;
+    assert.equal(world.learning.status().totalFacts, 0);
+    for (const initial of [false, true]) {
+      const { world: w2 } = makeWorld(dirExt);
+      w2.status.path = day1Path;
+      attachHost(w2, []);
+      w2.onLines(delayedDay1, initial);
+      await w2.chain;
+      assert.equal(w2.learning.status().totalFacts, 0);
+    }
+    const { world: wNew } = makeWorld(dirExt);
+    wNew.status.path = day1Path;
+    attachHost(wNew, []);
+    wNew.onLines(shiftHour(delayedDay1), false);
+    await wNew.chain;
+    assert.equal(wNew.learning.status().totalFacts, 1, '待识别外部暂停后新局可学');
+  } finally { rmSync(dirExt, { recursive: true, force: true }); }
+});
+
 test('解析播报方案不泄漏原文：只抽结构化牌名/动作/目标名', () => {
   const plan = parseSpokenPlan(
     '投身战争 满 9 费砸出去，让它去撞 6/6 的钢铁魔像，然后时序幼龙再打脸。',

@@ -1724,9 +1724,14 @@ export class PowerLogParser {
     this.sessionStamp = String(stamp ?? '').trim();
   }
 
-  /** 是否已有稳定身份锚（日志日期/会话戳或 GAME_SEED）；有则最终 gameId 已不会随后续行改变。 */
+  /** 是否已有可靠最终键锚（GAME_SEED 已捕获）；仅 sessionStamp 不能保证最终键不再变化。 */
   identityAnchored(): boolean {
     return Boolean(this.gameSeed || this.sessionStamp);
+  }
+
+  /** GAME_SEED 是否已捕获（最终 gameId 是否已可靠确定，不会再因晚到 seed 改键）。 */
+  hasGameSeed(): boolean {
+    return Boolean(this.gameSeed);
   }
 
   /** CREATE_GAME 当刻就已稳定的起始键（时间戳 + 日志日期/会话目录），用于早清空/暂停屏障别名。 */

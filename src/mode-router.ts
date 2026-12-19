@@ -164,6 +164,28 @@ export class ModeRouter {
     return this.context.state;
   }
 
+  /** 待识别阶段（DETECTING）从缓冲行只读提取 CREATE_GAME 时间戳与已出现的 GAME_SEED；不改变状态机。 */
+  pendingConstructedStart(): { logTs: string; gameSeed: string } | null {
+    if (this.context.state !== 'DETECTING') return null;
+    let logTs = '';
+    let gameSeed = '';
+    of: for (const ev of this.context.pendingEvents) {
+      const raw = typeof ev?.raw === 'string' ? ev.raw : '';
+      if (!logTs) {
+        const m = /^[A-Z]\s+(\d{2}:\d{2}:\d{2}(?:\.\d+)?)\s+.*?GameState\.DebugPrintPower\(\)\s*-\s*CREATE_GAME\b/.exec(raw);
+        if (m) { logTs = m[1]; continue; }
+        continue;
+      }
+      if (!gameSeed) {
+        const sm = /tag=GAME_SEED\s+value=([^\s]+)/.exec(raw);
+        if (sm && sm[1]) gameSeed = sm[1];
+      }
+      if (gameSeed) break of;
+    }
+    if (!logTs) return null;
+    return { logTs, gameSeed };
+  }
+
   get activeMode(): 'constructed' | 'battlegrounds' | null {
     if (this.context.state === 'ACTIVE_BG') return 'battlegrounds';
     if (this.context.state === 'ACTIVE_CONSTRUCTED') return 'constructed';

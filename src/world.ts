@@ -1394,11 +1394,31 @@ export class HearthstoneWorld implements World {
 
   private currentLearningGameKeys(): { gameId: string; aliases: string[] } | null {
     try {
+      // 待识别阶段 router 仍缓存 CREATE_GAME 起的前若干行，parser 尚未看到本局：从 pending 提取同格式键
+      if (this.router.state === 'DETECTING') {
+        const pending = this.pendingLearningKeys();
+        if (pending) return pending;
+      }
       if (!this.parser.inGame) return null;
       const finalId = computeGameId(this.parser.identitySeed());
       const startId = computeGameId(this.parser.startKey());
-      // 只有身份锚尚未出现（纯 GAME_SEED 晚到场景）才需要 startKey 别名；日期/会话路径或 seed 已到时 finalId 稳定
-      const aliases = finalId === startId || !this.parser.identityAnchored() ? (finalId === startId ? [] : [startId]) : [];
+      // 只要 GAME_SEED 尚未可靠捕获（即使已有日志日期/路径 sessionStamp），最终键仍可能随后续行变化，
+      // 必须同时保留开局 startKey 别名；GAME_SEED 已捕获后最终键稳定，不再保留裸 startKey 以免跨日同时间不同 seed 误挡。
+      const aliases = finalId === startId ? [] : (this.parser.hasGameSeed() ? [] : [startId]);
+      return { gameId: finalId, aliases };
+    } catch { return null; }
+  }
+
+  /** DETECTING 缓冲行的同格式键（与 parser 后续 identitySeed/startKey 完全一致）。 */
+  private pendingLearningKeys(): { gameId: string; aliases: string[] } | null {
+    try {
+      const pending = this.router.pendingConstructedStart();
+      if (!pending) return null;
+      const stamp = this.learningSessionStamp();
+      const logTs = pending.logTs || 'unknown';
+      const finalId = computeGameId(`${logTs}|${stamp}|${pending.gameSeed}`);
+      const startId = computeGameId(`${logTs}|${stamp}`);
+      const aliases = finalId === startId ? [] : (pending.gameSeed ? [] : [startId]);
       return { gameId: finalId, aliases };
     } catch { return null; }
   }
@@ -1815,7 +1835,7 @@ export class HearthstoneWorld implements World {
     this.syncLocalPref();
     this.parser.setSessionStamp(this.learningSessionStamp());
     // 外部直接把 cfg.learningEnabled 改 false 后下一次喂日志也立即持久标记当前局（防未结算重启补记）
-    if (!this.learningEnabledNow() && (this.learningActiveGame || this.parser.inGame)) {
+    if (!this.learningEnabledNow() && (this.learningActiveGame || this.parser.inGame || this.router.state === 'DETECTING')) {
       this.markLearningPausedBarrier();
     }
     let routed;
@@ -1824,6 +1844,10 @@ export class HearthstoneWorld implements World {
     } catch (error) {
       this.log?.warn(`解析对局日志出错:${(error as Error).message}`);
       return;
+    }
+    // 新一批 CREATE_GAME 进入 DETECTING 或锁定后，也要立即检测暂停（不能等 parser.inGame/结算）
+    if (!this.learningEnabledNow() && (this.learningActiveGame || this.parser.inGame || this.router.state === 'DETECTING')) {
+      this.markLearningPausedBarrier();
     }
 
     const quietRouter = this.cfg.mode === 'quiet' || this.musicRunning;
@@ -4549,14 +4573,14 @@ export class HearthstoneWorld implements World {
   private setLearningEnabled(next: boolean): void {
     this.opts.persist({ learningEnabled: next });
     if (!next) {
-      if (this.learningActiveGame || this.parser.inGame) this.markLearningPausedBarrier();
+      if (this.learningActiveGame || this.parser.inGame || this.router.state === 'DETECTING') this.markLearningPausedBarrier();
       this.learningClearPendingAt = 0;
     }
     this.log?.info(`对局学习开关:${next ? '开' : '暂停'}`);
   }
 
   private panelPayload(): { status: PanelStatus; advice: PanelAdvice | null; figure: { status: string; message: string } | null } {
-    if (!this.learningEnabledNow() && (this.learningActiveGame || this.parser.inGame)) this.markLearningPausedBarrier();
+    if (!this.learningEnabledNow() && (this.learningActiveGame || this.parser.inGame || this.router.state === 'DETECTING')) this.markLearningPausedBarrier();
     const figure = this.figurePack
       ? { status: this.figurePack.status, message: this.figurePack.message }
       : null;
