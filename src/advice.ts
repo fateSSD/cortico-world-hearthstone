@@ -23,7 +23,7 @@ import {
 } from './effects.ts';
 import type { FaceId } from './alerts.ts';
 import type { TrackerSnapshot } from './tracker.ts';
-import type { LearningAdviceContext, LearningAdviceScenario } from './learning.ts';
+import { resourceTypesOf, type LearningAdviceContext, type LearningAdviceScenario } from './learning.ts';
 
 /** 紧凑表里的条目:[名称, 费用, 类型字母, 摘要, 标签(含 f=可锻造 / p=可预备 / x=可交易), 职业, L=传说] */
 type CardEntry = [string, number, string, string, string?, string?, string?];
@@ -2111,7 +2111,16 @@ function briefAdviceBase(snapshot: GameSnapshot, opts: AdviceOptions = {}): Brie
   // 0 费牌不进推荐位:它不占费用、随时能打,列进来只是噪音(实测曾推荐「按费打:硬币」)。
   // 但**硬币的价值不能一起排掉** —— 它换的是 1 点水晶,能让本来差 1 费的牌打出来。
   // readHand 里已经把硬币算进预算,这里只负责把「要花硬币」这个代价标出来。
-  const playable = a.hand.filter((c) => c.playable && c.cost > 0 && !c.isCoin);
+  // 学习资源偏好只影响相近可行候选的排序：hold 时资源牌靠后/不先交（有非资源可出时不让资源牌占首选），
+  // commit 时把付得起且不属于核心/避开的资源牌提前；合法性、斩杀、生存优先级不受影响。
+  const resourcePref = learningResourcePreference(opts);
+  const rawPlayable = a.hand.filter((c) => c.playable && c.cost > 0 && !c.isCoin);
+  let playable = rawPlayable;
+  if (resourcePref?.choice === 'hold') {
+    const nonResource = rawPlayable.filter((c) => handResourceTypes(c).length === 0);
+    // 有非资源可出：只推非资源；手里只剩资源牌：不劝先交，回落到 idle（wrapper 只附偏好依据）。
+    playable = nonResource.length ? nonResource : [];
+  }
   if (playable.length) {
     // 优先能当回合影响场面的:冲锋 > 突袭/嘲讽 > 其余
     //
@@ -2256,8 +2265,15 @@ function briefAdviceBase(snapshot: GameSnapshot, opts: AdviceOptions = {}): Brie
     const hasOnCurveNonCoin = spare.some(
       (c) => !c.needsCoin && !isAvoided(c) && rank(c) <= 2 && c.cost === snapshot.me.mana,
     );
+    const resourceBias = (c: HandCardView): number => {
+      if (resourcePref?.choice !== 'commit') return 0;
+      const types = handResourceTypes(c);
+      if (!types.length) return 0;
+      return resourcePref.type && types.includes(resourcePref.type) ? -2 : -1;
+    };
     const sorted = [...spare].sort((x, y) =>
-      effRank(x) - effRank(y)
+      resourceBias(x) - resourceBias(y)
+      || effRank(x) - effRank(y)
       || (hasOnCurveNonCoin ? Number(x.needsCoin) - Number(y.needsCoin) : 0)
       || y.cost - x.cost
       || bulkGap(x, y));
@@ -2279,7 +2295,8 @@ function briefAdviceBase(snapshot: GameSnapshot, opts: AdviceOptions = {}): Brie
     // 那条建议等于让他白扔一回合。对面空场时墙的 rank 确实是 3(有意的,
     // 别在有别的牌时先把进攻让出去),但**只剩它**的时候,下它比空过好。
     // 也就是说:rank 管「先推哪条」,不该管「要不要出随从」。
-    if (rank(sorted[0]) >= 3 && rank(sorted[0]) < 4 && sorted[0].type !== '随从') {
+    if (rank(sorted[0]) >= 3 && rank(sorted[0]) < 4 && sorted[0].type !== '随从'
+      && !(resourcePref?.choice === 'commit' && handResourceTypes(sorted[0]).length > 0)) {
       const only = sorted[0];
       const why = pickDamageNote([only], snapshot).replace(/^;/, '');
       // 「为什么不该当普通牌打」有两种,不能共用一句:
@@ -2442,6 +2459,22 @@ function strategySuffixFor(ctx: LearningAdviceContext | undefined, category: 'mu
     + '（仅观察、非因果、样本量 ' + st.games + '）';
 }
 
+function learningResourcePreference(opts: AdviceOptions): { choice: 'commit' | 'hold'; type: string | null } | null {
+  const ctx = opts.learning;
+  if (!ctx?.enabled) return null;
+  const sc = ctx.scenarios.find((s) => s.category === 'resource' && s.qualified);
+  if (!sc?.qualified) return null;
+  const m = /(?:^|\|)res=([^|]+)/.exec(sc.scenarioKey);
+  return {
+    choice: sc.qualified.choice === 'hold' ? 'hold' : 'commit',
+    type: m?.[1] ?? null,
+  };
+}
+
+function handResourceTypes(c: HandCardView): string[] {
+  return resourceTypesOf({ cardId: c.cardId, name: c.name ?? undefined, note: c.note ?? undefined });
+}
+
 function extraLearningSuffix(ctx: LearningAdviceContext | undefined, usedLines: string[]): string {
   if (!ctx?.enabled) return '';
   const rest = (ctx.notes ?? []).filter((n) => !usedLines.some((u) => u && (n.includes(u) || u.includes(n)))).slice(0, Math.max(0, 2 - usedLines.length));
@@ -2498,7 +2531,7 @@ export function briefAdvice(snapshot: GameSnapshot, opts: AdviceOptions = {}): B
         const st = strategySuffixFor(ctx, 'trade_face', 'face');
         if (st) usedLines.push(st);
         text = '按你的习惯（' + line + '）：这回合对面没有嘲讽挡脸，' + faceAtk + ' 点可攻击力直接打脸'
-          + (st ? '；' + st : '') + '。' + extraLearningSuffix(ctx, usedLines);
+          + (st ? '；' + st : '') + '。';
         kind = 'trade';
         pick = undefined;
       } else if (base.kind === 'trade') {
@@ -2512,8 +2545,7 @@ export function briefAdvice(snapshot: GameSnapshot, opts: AdviceOptions = {}): B
       if (base.kind === 'trade') {
         const st = strategySuffixFor(ctx, 'trade_face', 'clear');
         if (st) usedLines.push(st);
-        const extra = extraLearningSuffix(ctx, usedLines);
-        text = base.text + '（偏好参考：' + line + (st ? '；' + st : '') + '）' + extra;
+        text = base.text + '（偏好参考：' + line + (st ? '；' + st : '') + '）';
       } else {
         const a = advise(snapshot, opts);
         const best = a.trades.find((t) => t.kills && t.score >= TRADE_MIN_SCORE && t.score > 0);
@@ -2521,8 +2553,7 @@ export function briefAdvice(snapshot: GameSnapshot, opts: AdviceOptions = {}): B
           const st = strategySuffixFor(ctx, 'trade_face', 'clear');
           if (st) usedLines.push(st);
           text = '按你的习惯（' + line + '）：先换：' + best.text + '。换完对面场攻剩 '
-            + Math.max(0, a.threat.enemyAttack - best.theirs.atk) + '。' + (st ? st + '。' : '')
-            + extraLearningSuffix(ctx, usedLines);
+            + Math.max(0, a.threat.enemyAttack - best.theirs.atk) + '。' + (st ? st + '。' : '');
           kind = 'trade';
           pick = undefined;
         } else {
@@ -2535,42 +2566,23 @@ export function briefAdvice(snapshot: GameSnapshot, opts: AdviceOptions = {}): B
   if (resource?.qualified) {
     const q = resource.qualified;
     const line = learningPrefLine('resource', q);
-      if (!usedLines.some((u) => u === line) && usedLines.length < 2) {
+    if (!usedLines.some((u) => u === line) && usedLines.length < 2) {
       usedLines.push(line);
       const st = usedLines.length < 2 ? strategySuffixFor(ctx, 'resource', q.choice) : '';
       if (st) usedLines.push(st);
-      if (kind === 'develop' || kind === 'hold' || kind === 'idle') {
-        if (q.choice === 'commit') {
-          const hand = snapshot.me.handCards ?? [];
-          const budget = snapshot.me.mana + (snapshot.me.coinMana ?? 0);
-          const affordable = hand.find((c) => c.cost <= budget && !/COIN|GAME_005/i.test(c.cardId));
-          if (affordable) {
-            const name = affordable.name || cardName(affordable.cardId) || '';
-            if (name && !text.includes(name)) {
-              text = '按你的习惯（' + line + '）：这回合可考虑先交出资源牌「' + name + '」'
-                + (st ? '；' + st : '') + '。' + text;
-            } else {
-              text = base.text + '（偏好参考：' + line + (st ? '；' + st : '') + '）';
-            }
-          } else {
-            text = base.text + '（偏好参考：' + line + (st ? '；' + st : '') + '）';
-          }
-        } else {
-          text = base.text + '（偏好参考：' + line + '；这回合优先保留资源牌，除非是斩杀/生存必需'
-            + (st ? '；' + st : '') + '）';
-        }
-      } else {
-        text = base.text + '（偏好参考：' + line + '）';
-      }
+      // 排序已在 briefAdviceBase 中按偏好调整（hold 资源牌靠后/不先交，commit 可行资源牌提前）；
+      // 这里只附真实统计解释，不编造牌名，不改合法性/斩杀/生存结论。
+      const prefText = '（偏好参考：' + line + (st ? '；' + st : '') + '）';
+      text = text + prefText;
     }
   }
 
+  const extra = extraLearningSuffix(ctx, usedLines);
   if (text === base.text) {
-    const extra = extraLearningSuffix(ctx, usedLines);
     if (!extra) return base;
     text = base.text + extra;
-  } else {
-    text = text + extraLearningSuffix(ctx, usedLines);
+  } else if (extra) {
+    text = text + extra;
   }
   if (text === base.text) return base;
   return pick

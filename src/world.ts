@@ -1148,7 +1148,7 @@ export class HearthstoneWorld implements World {
       if (!p.state || p.turn <= 0 || stateByTurn.has(p.turn)) continue;
       stateByTurn.set(p.turn, visibleStateFromGame(p.state));
     }
-    const actions: FactAction[] = LearningStore.toFactActions(this.parser.allActions(300));
+    const actions: FactAction[] = LearningStore.toFactActions(this.parser.allActions(2000));
     const startedAt = snapshot.startedAt || isoAtMs(this.nowMs());
     const endedAt = isoAtMs(this.nowMs());
     const identity = this.parser.identitySeed();
@@ -1178,15 +1178,67 @@ export class HearthstoneWorld implements World {
     return { fact, result: { gameId, result, endedBy, turns: snapshot.turn } };
   }
 
-  private storeLearningEvents(): { delivered: DeliveredEventLike[]; says: SayEventLike[] } {
+  /**
+   * 当前对局在事件库里对应的时间窗。
+   *
+   * 优先用本局 Power.log 的 CREATE_GAME 时刻到末条日志时刻（日期取本局 startedAt 的日期与偏移），
+   * 这样离线整批重放时也能得到真实局内时间窗；只有当日志时间窗不覆盖本局观测时刻时才退回
+   * 观测起止 ±3 秒（小容差，绝不使用 15 分钟级别的宽窗）。
+   */
+  private learningStoreWindow(fact: StoredFact): { fromMs: number; toMs: number; fromTs: string; toTs: string } | null {
+    const obsFrom = Date.parse(fact.startedAt);
+    const obsTo = Date.parse(fact.endedAt);
+    const combine = (tod: string, offset: string, datePart: string): number | null => {
+      const m = /^(\d{2}):(\d{2}):(\d{2})(?:\.(\d+))?/.exec(tod ?? '');
+      if (!m) return null;
+      const ms = Number((m[4] ?? '').slice(0, 3).padEnd(3, '0') || 0);
+      const t = Date.parse(`${datePart}T${m[1]}:${m[2]}:${m[3]}.${String(ms).padStart(3, '0')}${offset}`);
+      return Number.isFinite(t) ? t : null;
+    };
+    const make = (a: number, b: number) => {
+      const fromMs = Math.min(a, b) - 1500;
+      const toMs = Math.max(a, b) + 1500;
+      return { fromMs, toMs, fromTs: new Date(fromMs).toISOString(), toTs: new Date(toMs).toISOString() };
+    };
+    const datePart = /^(\d{4}-\d{2}-\d{2})/.exec(fact.startedAt)?.[1];
+    const offset = /T[^+-]*(Z|[+-]\d{2}:\d{2})$/.exec(fact.startedAt)?.[1] ?? 'Z';
+    const lw = this.parser.gameLogWindow();
+    if (datePart && lw.start && lw.end) {
+      const a = combine(lw.start, offset, datePart);
+      const b = combine(lw.end, offset, datePart);
+      if (a !== null && b !== null) {
+        // 跨午夜：日志只有 HH:MM:SS，结束时刻小于开始时刻时按次日处理
+        const bAdj = b < a ? b + 24 * 60 * 60 * 1000 : b;
+        const logWin = make(a, bAdj);
+        // 日志窗覆盖了本局观测时刻才信它（真实实时对局）；否则离线重放时间错位时用观测窗。
+        const covers = !Number.isFinite(obsFrom) || !Number.isFinite(obsTo)
+          || (obsFrom >= logWin.fromMs && obsFrom <= logWin.toMs);
+        if (covers) return logWin;
+      }
+    }
+    if (Number.isFinite(obsFrom) && Number.isFinite(obsTo)) return make(obsFrom, obsTo);
+    return null;
+  }
+
+  private storeLearningEvents(window: { fromMs: number; toMs: number; fromTs: string; toTs: string } | null): { delivered: DeliveredEventLike[]; says: SayEventLike[] } {
     const delivered: DeliveredEventLike[] = [];
     const says: SayEventLike[] = [];
     const store = this.host?.store;
     if (!store || typeof store.range !== 'function') return { delivered, says };
+    const inWindow = (ts?: string): boolean => {
+      if (!window) return true;
+      if (!ts) return false;
+      const t = Date.parse(ts);
+      return Number.isFinite(t) && t >= window.fromMs && t <= window.toMs;
+    };
     try {
-      const hs = store.range({ source: 'hearthstone', limit: 800 }) ?? [];
+      const hs = store.range({
+        source: 'hearthstone', limit: 800,
+        ...(window ? { fromTs: window.fromTs, toTs: window.toTs } : {}),
+      }) ?? [];
       for (const ev of hs) {
         if (ev.type !== 'hearthstone.turn' && ev.type !== 'hearthstone.mulligan' && ev.type !== 'hearthstone.ask' && ev.type !== 'hearthstone.alert') continue;
+        if (!inWindow(ev.ts)) continue;
         const meta = ev.meta as Record<string, unknown> | undefined;
         if (meta?.learningDiscarded === true) continue;
         const deliveredFlag = (ev as EventEnvelope & { delivered?: boolean }).delivered;
@@ -1202,8 +1254,12 @@ export class HearthstoneWorld implements World {
           ...(meta ? { meta } : {}),
         });
       }
-      const pet = store.range({ source: 'desktop-pet', limit: 2000 }) ?? [];
+      const pet = store.range({
+        source: 'desktop-pet', limit: 2000,
+        ...(window ? { fromTs: window.fromTs, toTs: window.toTs } : {}),
+      }) ?? [];
       for (const ev of pet) {
+        if (!inWindow(ev.ts)) continue;
         const meta = ev.meta as Record<string, unknown> | undefined;
         if (ev.type === 'desktop-pet.self' && meta && typeof meta.kind === 'string' && meta.kind !== 'say') continue;
         says.push({
@@ -1239,26 +1295,12 @@ export class HearthstoneWorld implements World {
     }
     if (outcome !== 'recorded') return;
     try {
-      const fromStore = this.storeLearningEvents();
+      const window = this.learningStoreWindow(fact);
+      const fromStore = this.storeLearningEvents(window);
       const mergeKey = (e: DeliveredEventLike): string => `${e.type}|${e.senderKey ?? ''}|${e.cursor ?? e.ts ?? ''}`;
       const deliveredMap = new Map<string, DeliveredEventLike>();
       for (const e of [...liveDelivered, ...fromStore.delivered]) deliveredMap.set(mergeKey(e), e);
-      const visibleNames = new Set<string>();
-      for (const a of fact.actions) {
-        if (a.cardName) visibleNames.add(a.cardName);
-        if (a.stateBefore) for (const c of a.stateBefore.myHand) if (c.name) visibleNames.add(c.name);
-      }
-      for (const t of fact.turnStates ?? []) for (const c of t.state.myHand) if (c.name) visibleNames.add(c.name);
-      const startMs = Date.parse(fact.startedAt);
-      const endMs = Date.parse(fact.endedAt);
-      const says = fromStore.says.filter((s) => {
-        if (!s.ts || !Number.isFinite(startMs) || !Number.isFinite(endMs)) return true;
-        const ts = Date.parse(s.ts);
-        if (!Number.isFinite(ts)) return true;
-        if (ts >= startMs - 15 * 60_000 && ts <= endMs + 15 * 60_000) return true;
-        for (const name of visibleNames) if (name.length >= 2 && s.text.includes(name)) return true;
-        return false;
-      });
+      const says = fromStore.says;
       if (deliveredMap.size || says.length) {
         const correlated = correlateSuggestions({
           gameId: fact.gameId,

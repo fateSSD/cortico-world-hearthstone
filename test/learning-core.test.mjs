@@ -104,6 +104,70 @@ test('资源牌白名单：硬币/寒冰箭归类，自动施放不算玩家主�
   assert.equal(res.choice, 'hold', '自动施放不应被算成交出资源');
 });
 
+test('资源白名单覆盖真实紧凑 cardNote：火球术/寒冰箭/烈焰风暴/抽牌/回血/加速/硬币', () => {
+  assert.deepEqual(resourceTypesOf({ cardId: 'CS2_029' }), ['removal'], '火球术=伤害6 单解');
+  assert.deepEqual(resourceTypesOf({ cardId: 'CS2_024' }), ['removal'], '寒冰箭=冻结 伤害3');
+  const blast = resourceTypesOf({ cardId: 'CS2_032' });
+  assert.ok(blast.includes('aoe') && blast.includes('removal'), '烈焰风暴=伤害5群随从');
+  assert.ok(resourceTypesOf({ cardId: 'EX1_277' }).includes('aoe'), '奥术飞弹=伤害3群随机 归群伤');
+  assert.deepEqual(resourceTypesOf({ cardId: 'CS2_023' }), ['draw'], '奥术智慧=抽两张牌');
+  assert.deepEqual(resourceTypesOf({ cardId: 'CS2_041' }), ['heal'], '先祖治疗=恢复所有生命值');
+  assert.deepEqual(resourceTypesOf({ cardId: 'CS2_013' }), ['ramp'], '野性成长=获得一个空的法力水晶');
+  assert.deepEqual(resourceTypesOf({ cardId: 'EX1_169' }), ['ramp'], '激活=本回合获得法力水晶');
+  assert.deepEqual(resourceTypesOf({ cardId: 'GAME_005' }), ['coin']);
+  assert.deepEqual(resourceTypesOf({ cardId: 'EX1_011' }), ['heal'], '巫医=2/1 战吼 奶2 → 回血资源');
+  // 纯站场随从（有水元素冻结字眼/火元素战吼伤害）不因摘要误判为可交资源牌
+  assert.deepEqual(resourceTypesOf({ cardId: 'CS2_033' }), []);
+  assert.deepEqual(resourceTypesOf({ cardId: 'CS2_042' }), []);
+});
+
+test('多张资源牌：pivot 是群伤但实际打出另一张可用单解 → 交资源；硬币/已生成牌主动打出算 commit', () => {
+  const mkFact = (gameId, hand, actions, turn = 8) => {
+    const state = visible({ turn, myMana: 7, myManaMax: 7, myHand: hand, myBoard: [], oppBoard: [] });
+    return {
+      gameId, schemaVersion: 1, startedAt: '', endedAt: '', mode: 'm', versionKey: 'v', deckFingerprint: 'd',
+      myClass: '法师', oppClass: '战士', localPlayerId: 2, profileKey: 'local:2', eligible: true, turns: turn,
+      opening: null, turnStates: [{ turn, state }],
+      actions: actions.map((a, i) => ({ seq: i + 1, turn, who: 'me', stateBefore: state, ...a })),
+    };
+  };
+  const handAB = [
+    { id: 1, cardId: 'CS2_032', name: '烈焰风暴', cost: 7 },
+    { id: 2, cardId: 'CS2_024', name: '寒冰箭', cost: 2 },
+  ];
+  const factPlayRemoval = mkFact('m1', handAB, [
+    { kind: 'play', entityId: 2, cardId: 'CS2_024', cardName: '寒冰箭', source: 'player_hand', cost: 2 },
+  ]);
+  const res1 = classifyDecisions(factPlayRemoval).find((d) => d.category === 'resource');
+  assert.ok(res1);
+  assert.equal(res1.choice, 'commit', '打出同回合可用的另一张资源牌应算交资源，而不是因为 pivot 是 aoe 就判 hold');
+  assert.match(res1.scenarioKey, /res=aoe/);
+
+  const factHold = mkFact('m2', handAB, []);
+  const res2 = classifyDecisions(factHold).find((d) => d.category === 'resource');
+  assert.equal(res2?.choice, 'hold');
+
+  // 衍生/已生成硬币在手里，由玩家主动打出（source=generated, created=true）→ commit
+  const handCoin = [{ id: 3, cardId: 'GAME_005', name: '幸运币', cost: 0, created: true }];
+  const factCoin = mkFact('m3', handCoin, [
+    { kind: 'play', entityId: 3, cardId: 'GAME_005', cardName: '幸运币', source: 'generated', created: true, cost: 0 },
+  ], 4);
+  factCoin.turnStates[0].state.myMana = 0; factCoin.turnStates[0].state.myManaMax = 1;
+  factCoin.actions[0].stateBefore = factCoin.turnStates[0].state;
+  const resCoin = classifyDecisions(factCoin).find((d) => d.category === 'resource');
+  assert.equal(resCoin?.choice, 'commit', '玩家主动打出的衍生硬币算交资源');
+  assert.match(resCoin?.scenarioKey ?? '', /res=coin/);
+
+  // 自动施放的硬币仍不算玩家选择
+  const factAutoCoin = mkFact('m4', handCoin, [
+    { kind: 'play', entityId: 3, cardId: 'GAME_005', cardName: '幸运币', source: 'auto_cast', autoCast: true, cost: 0 },
+  ], 4);
+  factAutoCoin.turnStates[0].state.myMana = 0; factAutoCoin.turnStates[0].state.myManaMax = 1;
+  factAutoCoin.actions[0].stateBefore = factAutoCoin.turnStates[0].state;
+  const resAuto = classifyDecisions(factAutoCoin).find((d) => d.category === 'resource');
+  assert.equal(resAuto?.choice, 'hold');
+});
+
 test('被迫交换（对手有嘲讽）不计解场偏好；自动/衍生物出牌不计入资源选择', () => {
   const forced = tradeFact('g-taunt', 'clear', { state: { oppBoard: [{ id: 2, cardId: 'X2', name: '嘲讽墙', atk: 2, health: 6, taunt: true, canAttack: true }] } });
   assert.equal(classifyDecisions(forced).some((d) => d.category === 'trade_face'), false);
@@ -190,6 +254,28 @@ test('每局同类场景至多贡献一次：同局两回合同键只算 1 局',
   const p = agg.preferences.find((x) => x.category === 'trade_face');
   assert.equal(p.totalGames, 1);
   assert.equal(p.games, 1);
+});
+
+test('buildReview 显式传旧 gameId：下次可试用该事实自己的 scope，不被当前版本/卡组误查', () => {
+  const oldScope = scope({ versionKey: 'hs-old', deckFingerprint: 'deckOld' });
+  const facts = [
+    tradeFact('old-1', 'clear', { scope: oldScope }),
+    tradeFact('old-2', 'clear', { scope: oldScope }),
+    tradeFact('old-3', 'clear', { scope: oldScope }),
+    tradeFact('old-4', 'clear', { scope: oldScope }),
+    tradeFact('old-5', 'face', { scope: oldScope }),
+  ];
+  const data = emptyLearningData();
+  data.facts = facts;
+  data.results = facts.map((f) => ({ gameId: f.gameId, result: 'won', endedBy: 'normal', turns: 8 }));
+  const currentScope = scope({ versionKey: 'hs-new', deckFingerprint: 'deckNew' });
+  const viewOld = buildReview(data, settings(), currentScope, 'old-1');
+  assert.equal(viewOld.gameId, 'old-1');
+  assert.match(viewOld.nextTry, /你近 5 局类似局面有 4 局先解场（80%）/, '应命中旧事实自己的版本/卡组分组');
+  assert.doesNotMatch(viewOld.nextTry, /样本不足/);
+  // 不传 gameId 时仍按当前分组查询（新版本无样本 → 样本不足）
+  const viewCurrent = buildReview(data, settings(), currentScope);
+  assert.match(viewCurrent.nextTry, /样本不足/);
 });
 
 test('跨版本/卡组/对手职业/模式/缺失维度不混算，旧记录可查看但默认视图不引用', () => {
@@ -283,6 +369,9 @@ test('建议晚到：say 在动作之后 → late，不算先于操作', () => {
   assert.ok(spoken);
   assert.equal(spoken.association, 'late');
   assert.equal(spoken.comparison, undefined);
+  // 晚到播报不生成对照，也不能让扩展建议借晚到播报的 plan 生成可疑对照
+  const ext = out.suggestions.find((s) => s.source === 'extension');
+  assert.equal(ext.comparison, undefined);
 });
 
 test('建议部分一致：说两张实际只出一张 → partial', () => {
@@ -344,6 +433,8 @@ test('多条播报歧义 → unknown；无播报时扩展建议只作机械建�
   const spoken = amb.suggestions.filter((s) => s.source === 'speech');
   assert.equal(spoken.length, 2);
   assert.ok(spoken.every((s) => s.association === 'unknown' && s.comparison === undefined));
+  assert.equal(amb.suggestions.find((s) => s.source === 'extension').comparison, undefined,
+    '多候选播报不生成对照，也不误把播报 plan 套给扩展建议');
 });
 
 test('无明显播报时：扩展已送达建议只记录 delivered，并可对实际做机械建议对照', () => {

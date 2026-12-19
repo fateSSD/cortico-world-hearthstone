@@ -136,8 +136,10 @@ export const REPLAY_LINES = [
   line('15:33:58.0000000', 'BLOCK_START BlockType=ATTACK Entity=[entityName=时序幼龙 id=153 zone=PLAY zonePos=1 cardId=TIME_700t player=2] EffectCardId=System.Collections.Generic.List`1[System.String] EffectIndex=0 Target=[entityName=钢铁魔像 id=158 zone=PLAY zonePos=2 cardId=BE_561t player=1] SubOption=-1 '),
   line('15:33:58.0000000', 'BLOCK_END'),
 
-  // 第 17 回合：对手出牌后认输
+  // 第 17 回合：钢铁魔像随后还击（对手 钢铁魔像 攻击 时序幼龙），随后对手出牌并认输
   line('15:34:00.0000000', 'TAG_CHANGE Entity=GameEntity tag=TURN value=17'),
+  line('15:34:00.5000000', 'BLOCK_START BlockType=ATTACK Entity=[entityName=钢铁魔像 id=158 zone=PLAY zonePos=2 cardId=BE_561t player=1] EffectCardId=System.Collections.Generic.List`1[System.String] EffectIndex=0 Target=[entityName=时序幼龙 id=153 zone=PLAY zonePos=1 cardId=TIME_700t player=2] SubOption=-1 '),
+  line('15:34:00.5000000', 'BLOCK_END'),
   line('15:34:01.0000000', 'FULL_ENTITY - Creating ID=170 CardID='),
   line('15:34:01.0000000', '    tag=CARDTYPE value=MINION'),
   line('15:34:01.0000000', '    tag=ZONE value=HAND'),

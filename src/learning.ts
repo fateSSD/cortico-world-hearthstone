@@ -356,15 +356,25 @@ export function resourceScenarioKey(state: ScenarioStateInput, resourceType: str
  */
 export function resourceTypesOf(card: { cardId?: string; name?: string; note?: string }): string[] {
   const cardId = card.cardId ?? '';
-  const name = card.name || cardName(cardId) || '';
-  const note = `${card.note ?? ''} ${cardNote(cardId) || ''}`;
-  const out: string[] = [];
   if (isCoinCardId(cardId)) return ['coin'];
-  if (/对所有(?:敌方)?随从|所有随从|对所有敌人|随机对[^。]*随从|群伤/.test(note)) out.push('aoe');
-  if (/消灭|变形|沉默|冻结|摧毁|对[^。]*造成\s*\d+\s*点伤害|造成\s*\d+\s*点伤害/.test(note)) out.push('removal');
-  if (/(?:恢复|回复)[^。]*生命|获得\s*\d+\s*点护甲|生命值回复/.test(note)) out.push('heal');
-  if (/抽[^。]*牌|抽[^。]*张|发现[^。]*牌|置[^。]*手牌/.test(note)) out.push('draw');
-  if (/(?:获得|增加)[^。]*(?:法力值|水晶)|法力值上限|临时法力|消耗减少|减[^。]*费/.test(note)) out.push('ramp');
+  // cardNote() 是真实紧凑摘要（如「伤害6」「冻结 伤害3」「伤害3群随机」「抽两张牌」「恢复所有生命值」
+  // 「获得一个空的法力水晶」「奶2」）；同时兼容完整卡面摘要。
+  const note = `${card.note ?? ''} ${cardNote(cardId) || ''}`.trim();
+  if (!note) return [];
+  // 随从/武器（摘要以「x/y」开头）只在有明确资源动作时才算（如战吼抽牌/回血），
+  // 避免把水元素(冻结)/火元素(战吼伤害)这种纯站场身材误当解牌。
+  const isBody = /^\s*\d+\s*\/\s*\d+/.test(note);
+  if (isBody && !/奶\s*\d+|恢复[^。]*生命|回复[^。]*生命|抽[^。]*牌|抽\s*\d+|发现[^。]*牌|法力水晶|法力值消耗减少|消耗减少|临时法力|减[^。]*费/.test(note)) {
+    return [];
+  }
+  const out: string[] = [];
+  const isGroup = /伤害\s*\d+\s*点?\s*群|群随从|群随机|群伤|对所有(?:敌方)?随从|所有随从|对所有敌人|随机对[^。]*随从/.test(note);
+  if (isGroup) out.push('aoe');
+  // 单解/控制：任意点伤（含群伤）、冻结、消灭/摧毁/变形/沉默
+  if (/伤害\s*\d+|造成\s*\d+\s*点?伤害|消灭|变形|沉默|冻结|摧毁/.test(note)) out.push('removal');
+  if (/奶\s*\d+|恢复[^。]*生命|回复[^。]*生命|恢复所有生命|获得\s*\d+\s*点?护甲|生命值回复/.test(note)) out.push('heal');
+  if (/抽[^。]*牌|抽\s*\d+|发现|置入[^。]*手牌|置入你的手牌/.test(note)) out.push('draw');
+  if (/法力水晶|法力值消耗减少|消耗减少|临时法力|获得[^。]*法力|减[^。]*费/.test(note)) out.push('ramp');
   return out;
 }
 
@@ -457,7 +467,8 @@ export function classifyDecisions(fact: StoredFact): DecisionSample[] {
     if (!state || !state.myHand?.length) continue;
     // 只有我方回合的行动快照才作为回合起点；state.turn 对不上时不超过 1 回合误差也拒绝
     if (state.turn !== turn) continue;
-    const hand = state.myHand.filter((c) => !c.created);
+    // 硬币/已生成牌只要在手里也可能是可主动打出的资源牌，不按 created 排除（自动施放在出手动作上排除）。
+    const hand = state.myHand.slice();
     const coins = hand.filter((c) => isCoinCardId(c.cardId) && c.cost <= 1).length;
     const budget = (Number(state.myMana) || 0) + coins;
     const affordable = hand
@@ -466,14 +477,17 @@ export function classifyDecisions(fact: StoredFact): DecisionSample[] {
     if (!affordable.length) continue;
     affordable.sort((a, b) => RESOURCE_PRIORITY.indexOf(a.type) - RESOURCE_PRIORITY.indexOf(b.type) || b.card.cost - a.card.cost || a.card.id - b.card.id);
     const pivot = affordable[0];
+    const affordableTypes = new Set(affordable.map((x) => x.type));
+    const affordableIds = new Set(affordable.map((x) => x.card.cardId).filter(Boolean));
+    // 只排除自动施放；玩家主动打出的硬币/衍生物/已生成牌照算「交资源」。
     const played = actions.filter((a) =>
       a.who === 'me' && a.turn === turn && (a.kind === 'play' || a.kind === 'weapon')
-      && !a.autoCast && a.source !== 'auto_cast' && a.source !== 'generated' && !a.created);
+      && !a.autoCast && a.source !== 'auto_cast');
     const committed = played.some((a) => {
-      if (pivot.card.cardId && a.cardId && a.cardId === pivot.card.cardId) return true;
-      if (sameCardName(a.cardName, pivot.card.name)) return true;
+      if (a.cardId && affordableIds.has(a.cardId)) return true;
+      if (affordable.some((x) => sameCardName(x.card.name, a.cardName))) return true;
       const t = primaryResourceType({ cardId: a.cardId, name: a.cardName });
-      return t !== null && t === pivot.type;
+      return t !== null && affordableTypes.has(t);
     });
     out.push({
       category: 'resource',
@@ -1211,12 +1225,8 @@ export function correlateSuggestions(input: CorrelateInput): CorrelateOutput {
     };
     if (association === 'spoken_before_action' && turn !== null) {
       suggestion.comparison = comparePlanToActions(plan, myActions);
-    } else if (ext && ext.eventType === 'hearthstone.turn' && turn !== null) {
-      // 没有播报时，扩展已投递建议只作为「机械建议 vs 实际」观察，不称已播报
-      const firstAction = [...myActions].sort((a, b) => a.seq - b.seq)[0];
-      const evBefore = ext.ts && firstAction ? compareTimes(ext.ts, firstAction) : 'unknown';
-      if (evBefore === 'before') ext.comparison = comparePlanToActions(plan, actions.filter((a) => a.who === 'me' && a.turn === turn));
     }
+    // 晚到/多候选/无法判断的播报不生成对照，也不改用播报 plan 去算扩展建议的对照。
     suggestions.push(suggestion);
   }
 
@@ -1426,7 +1436,8 @@ export function buildReview(data: LearningData, settings: LearningSettings, scop
   // 下次可试：仅基于达标偏好或达到展示门槛的策略；不足就明说
   const agg = aggregateLearning(data, settings);
   const factScope = scopeContextFromFact(target);
-  const useScope = scopeKeyOf(scope) ? scope : factScope;
+  // 显式传旧 gameId 时必须用该事实自己的分组查询，不能用当前版本/卡组 scope 误查。
+  const useScope = gameId ? factScope : (scopeKeyOf(scope) ? scope : factScope);
   const prefs = agg.preferences.filter((p) => p.scopeKey === scopeKeyOf(useScope) && p.qualified);
   const strat = agg.strategies.filter((s) => s.scopeKey === scopeKeyOf(useScope) && s.displayable);
   let nextTry: string;

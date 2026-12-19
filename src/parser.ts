@@ -743,6 +743,9 @@ export class PowerLogParser {
   private step = '';
   private seq = 0;
   private actions: ActionRecord[] = [];
+  /** 学习用的本局完整动作（不受 historySize 截断；按局 reset，上限 2000 条）。 */
+  private learningActions: ActionRecord[] = [];
+  private readonly learningActionsLimit = 2000;
   private historyLimit = 60;
   private ended = false;
   /**
@@ -875,6 +878,7 @@ export class PowerLogParser {
     this.step = '';
     this.seq = 0;
     this.actions = [];
+    this.learningActions = [];
     this.ended = false;
     this.winnerIsLocal = null;
     this.outcomeKind = null;
@@ -1603,7 +1607,7 @@ export class PowerLogParser {
     const creatorName = extra?.creatorName ?? (ent ? this.entityCreatorName(ent) : undefined);
     const cardNameVal = extra?.cardName ?? (ent ? (ent.name || cardName(ent.cardId) || undefined) : undefined);
     this.seq += 1;
-    this.actions.push({
+    const record: ActionRecord = {
       seq: this.seq,
       turn: this.turn,
       who: playerId === null ? 'unknown' : playerId === localId ? 'me' : 'opponent',
@@ -1617,7 +1621,12 @@ export class PowerLogParser {
       ...(cardNameVal ? { cardName: cardNameVal } : {}),
       ...(created ? { created: true } : {}),
       ...(creatorName ? { creatorName } : {}),
-    });
+    };
+    this.actions.push(record);
+    this.learningActions.push(record);
+    if (this.learningActions.length > this.learningActionsLimit) {
+      this.learningActions = this.learningActions.slice(-this.learningActionsLimit);
+    }
     this.trimHistory();
   }
 
@@ -1684,9 +1693,14 @@ export class PowerLogParser {
     ].join('|');
   }
 
-  /** 全量动作（供学习事实构建；不受 historySize 截断影响学习用途）。 */
-  allActions(limit = 300): ActionRecord[] {
-    return this.recent(Math.max(1, limit));
+  /** 全量动作（供学习事实构建；不受 historySize 截断，按局保留上限 2000 条）。 */
+  allActions(limit = 2000): ActionRecord[] {
+    return this.learningActions.slice(-Math.max(1, Math.min(limit, this.learningActionsLimit)));
+  }
+
+  /** 本局日志时间窗（HH:MM:SS.mmm 起止，来自 CREATE_GAME 与最后一条带时刻日志），用于学习事件库过滤。 */
+  gameLogWindow(): { start: string; end: string } {
+    return { start: this.createLogTs, end: this.lastLogTime };
   }
 
   /**
@@ -1698,7 +1712,7 @@ export class PowerLogParser {
    * 幂等，几十条动作遍历一遍是微秒级。
    */
   private backfillActionNames(): void {
-    for (const a of this.actions) {
+    for (const a of this.learningActions) {
       if (a.entityId === undefined) continue;
       const e = this.entities.get(a.entityId);
       if (!e) continue;

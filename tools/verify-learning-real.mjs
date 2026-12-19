@@ -58,7 +58,7 @@ async function main() {
     rl.close();
     const snap = p.snapshot();
     parsed = Boolean(snap && snap.turn > 0);
-    actions = p.allActions(300).map((a) => ({
+    actions = p.allActions(2000).map((a) => ({
       seq: a.seq, turn: a.turn, who: a.who, kind: a.kind,
       ...(a.entityId !== undefined ? { entityId: a.entityId } : {}),
       ...(a.cardId ? { cardId: a.cardId } : {}),
@@ -99,12 +99,19 @@ async function main() {
     says,
   });
   const spoken = correlated.suggestions.find((s) => s.source === 'speech');
+  const myT16 = actions.filter((a) => a.turn === 16 && a.who === 'me');
+  const lastMyT16Seq = myT16.length ? Math.max(...myT16.map((a) => a.seq)) : Infinity;
+  const golemAfter = actions.find((a) =>
+    a.who === 'opponent' && a.kind === 'attack' && a.cardName === '钢铁魔像' && a.seq > lastMyT16Seq);
   console.log('端到端对照摘要:', JSON.stringify({
     extensionPlan: correlated.suggestions.find((s) => s.source === 'extension')?.plan,
     spokenPlan: spoken?.plan,
     association: spoken?.association,
     comparison: spoken?.comparison,
     ruleErrors: correlated.ruleErrors.length,
+    golemAttackAfterMyT16: golemAfter
+      ? { seq: golemAfter.seq, turn: golemAfter.turn, cardName: golemAfter.cardName, targetName: golemAfter.targetName }
+      : null,
   }, null, 2));
 }
 

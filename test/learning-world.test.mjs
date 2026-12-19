@@ -11,8 +11,8 @@ import { HearthstoneWorld } from '../src/world.ts';
 import { briefAdvice, renderAdvice, advise } from '../src/advice.ts';
 import { visibleStateFromSnapshot, PowerLogParser } from '../src/parser.ts';
 import {
-  aggregateLearning, buildLearningAdviceContext, emptyLearningData, normalizeLearningSettings, parseSpokenPlan,
-  resourceScenarioKey, tradeFaceScenarioKey,
+  LearningStore, aggregateLearning, buildLearningAdviceContext, classifyDecisions, emptyLearningData,
+  normalizeLearningSettings, parseSpokenPlan, resourceScenarioKey, tradeFaceScenarioKey,
 } from '../src/learning.ts';
 import { REPLAY_LINES } from './fixture-learning-2026-12-19.mjs';
 
@@ -200,6 +200,132 @@ test('最多注入 2 条短证据；策略 9 局不展示、10 局展示且注�
   assert.ok(!ctx9.notes.some((n) => n.includes('路线')));
 });
 
+const SNAP_RESOURCE = snap(
+  side({
+    health: 25, mana: 4, manaMax: 4,
+    handCards: [
+      { id: 1, cardId: 'CS2_182', name: '冰风雪人', cost: 2, prepared: false, poweredUp: false },
+      { id: 2, cardId: 'CS2_024', name: '寒冰箭', cost: 2, prepared: false, poweredUp: false },
+    ],
+  }),
+  side({ isLocal: false, heroClass: '战士', health: 20 }),
+);
+
+function resourceFacts(snapshot, choice, n = 5) {
+  const state = visibleStateFromSnapshot(snapshot);
+  return Array.from({ length: n }, (_, i) => ({
+    gameId: `res-${choice}-${i}`,
+    schemaVersion: 1,
+    startedAt: '2026-12-19T15:00:00+08:00',
+    endedAt: '2026-12-19T15:05:00+08:00',
+    mode: SCOPE.mode,
+    versionKey: SCOPE.versionKey,
+    deckFingerprint: SCOPE.deckFingerprint,
+    myClass: '圣骑士',
+    oppClass: SCOPE.oppClass,
+    localPlayerId: 1,
+    profileKey: SCOPE.profileKey,
+    eligible: true,
+    turns: snapshot.turn,
+    opening: null,
+    actions: [{
+      seq: 1, turn: snapshot.turn, who: 'me',
+      kind: choice === 'commit' ? 'play' : 'attack',
+      ...(choice === 'commit'
+        ? { entityId: 2, cardId: 'CS2_024', cardName: '寒冰箭', source: 'player_hand', cost: 2 }
+        : { entityId: 9, cardId: 'X9', cardName: '我方兵', targetKind: 'hero' }),
+      stateBefore: state,
+    }],
+  }));
+}
+
+function dataWithResource(snapshot, choice, n = 5) {
+  const data = emptyLearningData();
+  const facts = resourceFacts(snapshot, choice, n);
+  data.facts = facts;
+  data.results = facts.map((f) => ({ gameId: f.gameId, result: 'won', endedBy: 'normal', turns: snapshot.turn }));
+  return data;
+}
+
+test('资源偏好接线：commit 时可行资源牌前置，hold 时资源牌靠后/不先交；绝不把非资源牌叫资源牌', () => {
+  const base = briefAdvice(SNAP_RESOURCE);
+  assert.equal(base.kind, 'develop');
+  assert.ok(base.text.indexOf('冰风雪人') < base.text.indexOf('寒冰箭'), '空画像保持旧版顺序');
+
+  const emptyCtx = buildLearningAdviceContext(emptyLearningData(), SETTINGS, SCOPE, visibleStateFromSnapshot(SNAP_RESOURCE));
+  assert.equal(briefAdvice(SNAP_RESOURCE, { learning: emptyCtx }).text, base.text);
+  const pausedCtx = buildLearningAdviceContext(dataWithResource(SNAP_RESOURCE, 'commit'), { ...SETTINGS, enabled: false }, SCOPE, visibleStateFromSnapshot(SNAP_RESOURCE));
+  assert.equal(briefAdvice(SNAP_RESOURCE, { learning: pausedCtx }).text, base.text);
+
+  // 4/5 commit
+  const commitData = dataWithResource(SNAP_RESOURCE, 'commit');
+  commitData.facts[4] = { ...commitData.facts[4], actions: [{ ...commitData.facts[4].actions[0], kind: 'attack', cardId: 'X9', cardName: '我方兵', entityId: 9 }] };
+  const ctxCommit = buildLearningAdviceContext(commitData, SETTINGS, SCOPE, visibleStateFromSnapshot(SNAP_RESOURCE));
+  assert.match(ctxCommit.notes[0], /你近 5 局类似局面有 4 局交出资源牌（80%）/);
+  const withCommit = briefAdvice(SNAP_RESOURCE, { learning: ctxCommit });
+  assert.equal(withCommit.kind, 'develop');
+  assert.ok(withCommit.text.indexOf('寒冰箭') < withCommit.text.indexOf('冰风雪人'), 'commit 时资源牌寒冰箭应排在冰风雪人前');
+  assert.match(withCommit.text, /按费打:寒冰箭/);
+  assert.doesNotMatch(withCommit.text, /冰风雪人[^。]*资源牌|资源牌[^。]*冰风雪人/);
+  assert.equal(withCommit.text.includes('先交出资源牌「冰风雪人」'), false);
+
+  // 4/5 hold
+  const holdData = dataWithResource(SNAP_RESOURCE, 'hold');
+  holdData.facts[4] = { ...holdData.facts[4], actions: [{ ...holdData.facts[4].actions[0], kind: 'play', cardId: 'CS2_024', cardName: '寒冰箭', entityId: 2 }] };
+  const ctxHold = buildLearningAdviceContext(holdData, SETTINGS, SCOPE, visibleStateFromSnapshot(SNAP_RESOURCE));
+  assert.match(ctxHold.notes[0], /你近 5 局类似局面有 4 局保留资源牌（80%）/);
+  const withHold = briefAdvice(SNAP_RESOURCE, { learning: ctxHold });
+  assert.equal(withHold.kind, 'develop');
+  assert.match(withHold.text, /按费打:冰风雪人/);
+  assert.equal(withHold.text.includes('寒冰箭'), false, 'hold 且有非资源可出时不应把寒冰箭排进按费打');
+  assert.match(withHold.text, /偏好参考：.*保留资源牌/);
+
+  // 手里只剩资源牌 + hold：不劝先交，回落 idle，只附证据
+  const onlyRes = snap(
+    side({ health: 25, mana: 4, manaMax: 4, handCards: [{ id: 2, cardId: 'CS2_024', name: '寒冰箭', cost: 2, prepared: false, poweredUp: false }] }),
+    side({ isLocal: false, heroClass: '战士', health: 20 }),
+  );
+  const onlyData = dataWithResource(onlyRes, 'hold');
+  onlyData.facts[4] = { ...onlyData.facts[4], actions: [{ ...onlyData.facts[4].actions[0], kind: 'play', cardId: 'CS2_024', cardName: '寒冰箭', entityId: 2 }] };
+  const ctxOnlyHold = buildLearningAdviceContext(onlyData, SETTINGS, SCOPE, visibleStateFromSnapshot(onlyRes));
+  const onlyHold = briefAdvice(onlyRes, { learning: ctxOnlyHold });
+  assert.equal(onlyHold.kind, 'idle');
+  assert.equal(onlyHold.text.includes('按费打:寒冰箭'), false);
+  assert.match(onlyHold.text, /保留资源牌/);
+
+  // 斩杀/危险仍不被资源偏好覆盖
+  const dangerRes = snap(
+    side({
+      health: 4, mana: 4, manaMax: 4,
+      handCards: [{ id: 2, cardId: 'CS2_024', name: '寒冰箭', cost: 2, prepared: false, poweredUp: false }],
+    }),
+    side({ isLocal: false, heroClass: '战士', health: 20, minions: [minion({ id: 2, name: '敌方兵', cardId: 'X2', atk: 8, health: 8 })] }),
+  );
+  const dangerData = dataWithResource(dangerRes, 'commit');
+  dangerData.facts[4] = { ...dangerData.facts[4], actions: [{ ...dangerData.facts[4].actions[0], kind: 'attack', cardId: 'X9', cardName: '我方兵', entityId: 9 }] };
+  const ctxDangerRes = buildLearningAdviceContext(dangerData, SETTINGS, SCOPE, visibleStateFromSnapshot(dangerRes));
+  const dangerWithRes = briefAdvice(dangerRes, { learning: ctxDangerRes });
+  assert.equal(dangerWithRes.kind, 'danger');
+  assert.match(dangerWithRes.text, /^危险:/);
+  assert.match(dangerWithRes.text, /偏好不覆盖生存/);
+  const lethalRes = snap(
+    side({
+      health: 12, mana: 4, manaMax: 4,
+      minions: [minion({ id: 1, name: '我方兵', cardId: 'X1', atk: 6, health: 6 })],
+      handCards: [{ id: 2, cardId: 'CS2_024', name: '寒冰箭', cost: 2, prepared: false, poweredUp: false }],
+    }),
+    side({ isLocal: false, heroClass: '战士', health: 4, minions: [minion({ id: 2, name: '敌方兵', cardId: 'X2', atk: 2, health: 2 })] }),
+    10,
+  );
+  const lethalData = dataWithResource(lethalRes, 'hold');
+  lethalData.facts[4] = { ...lethalData.facts[4], actions: [{ ...lethalData.facts[4].actions[0], kind: 'play', cardId: 'CS2_024', cardName: '寒冰箭', entityId: 2 }] };
+  const ctxLethalRes = buildLearningAdviceContext(lethalData, SETTINGS, SCOPE, visibleStateFromSnapshot(lethalRes));
+  const lethalWithRes = briefAdvice(lethalRes, { learning: ctxLethalRes });
+  assert.equal(lethalWithRes.kind, 'lethal');
+  assert.match(lethalWithRes.text, /^能斩杀:/);
+  assert.match(lethalWithRes.text, /偏好不覆盖斩杀/);
+});
+
 /* ---------- World 端到端 ---------- */
 
 function makeWorld(dataDir, overrides = {}) {
@@ -301,10 +427,21 @@ test('World 端到端重放 12-19：事实/动作/建议对照/复盘/落盘隐�
     assert.doesNotMatch(review, /因.*投身战争.*(赢|胜)|满费士兵|破墙|投身战争撞魔像/);
     assert.doesNotMatch(review, /听从|采纳|没听|建议错/);
     const lastGame = (await world.tools().find((t) => t.name === 'hearthstone_last_game').handler({}, { log: console })).text;
-    assert.match(lastGame, /动作\(6 条/);
+    assert.match(lastGame, /动作\(7 条/);
     assert.match(lastGame, /第 16 回合 · 我 · 打出 坚韧的托雷斯/);
+    assert.match(lastGame, /第 17 回合 · 对手 · 钢铁魔像 攻击 时序幼龙/);
     assert.match(lastGame, /关键分歧/);
     assert.doesNotMatch(lastGame, /满费士兵|破墙|因.*投身战争.*赢|投身战争撞魔像/);
+    // 动作顺序：我方 T16 三动作之后，对手 钢铁魔像 随后还攻击
+    const myT16 = fact.actions.filter((a) => a.turn === 16 && a.who === 'me');
+    assert.equal(myT16.length, 3);
+    const lastMyT16Seq = Math.max(...myT16.map((a) => a.seq));
+    const golemAttack = fact.actions.find((a) =>
+      a.seq > lastMyT16Seq && a.turn === 17 && a.who === 'opponent'
+      && a.kind === 'attack' && a.cardName === '钢铁魔像' && a.targetName === '时序幼龙');
+    assert.ok(golemAttack, '第 17 回合应有对手 钢铁魔像 攻击 时序幼龙');
+    assert.equal(golemAttack.cardId, 'BE_561t');
+    assert.equal(golemAttack.targetKind, 'minion');
 
     // 下局建议注入：1 局样本不足，不出现学习依据/投身战争
     const state = visibleStateFromSnapshot(world.lastSnapshot);
@@ -510,6 +647,116 @@ test('解析器：光环/仪式/咒符与真奥秘混场回归；自动施放/�
   assert.ok(auto);
   assert.equal(auto.autoCast, true);
   assert.equal(auto.actionSource, 'auto_cast');
+});
+
+test('事件库按当前对局时间窗隔离：连续两局同回合号不串建议/规则错误', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'hs-learn-window-'));
+  try {
+    const { world, nowRef } = makeWorld(dir);
+    const shiftHour = (lines) => lines.map((line) => {
+      const m = /^([A-Z]) (\d{2}):(\d{2}):(\d{2}(?:\.\d+)?) (.*)$/.exec(line);
+      if (!m) return line;
+      const hh = (Number(m[2]) + 1) % 24;
+      return `${m[1]} ${String(hh).padStart(2, '0')}:${m[3]}:${m[4]} ${m[5]}`;
+    });
+    const mkTurn = (ts, cursor, text) => ({ type: 'hearthstone.turn', source: 'hearthstone', senderKey: 'hearthstone.turn:16', cursor, ts, contextDelivery: 'deliver', meta: {}, text });
+    const mkSay = (ts, cursor, text) => ({ type: 'desktop-pet.self', source: 'desktop-pet', senderKey: 'desktop-pet.self', cursor, ts, meta: { kind: 'say' }, text });
+    const events = [
+      // 上一局（14:33，同回合号 16）
+      mkTurn('2026-12-19T14:33:49.114+08:00', 4001, '第 16 回合,轮到我。\n建议:按费打:火球术(4费 伤害6)'),
+      mkSay('2026-12-19T14:33:54.824+08:00', 4002, '火球术 打出去。'),
+      // 当前第一局（15:33，回合 16）
+      mkTurn('2026-12-19T15:33:49.114+08:00', 5001, STORE_EVENTS[0].text),
+      mkSay('2026-12-19T15:33:54.824+08:00', 5002, STORE_EVENTS[1].text),
+      // 当前第二局（16:33，同回合号 16）
+      mkTurn('2026-12-19T16:33:49.114+08:00', 6001, '第 16 回合,轮到我。\n建议:按费打:飞龙机动(4费 召唤)'),
+      mkSay('2026-12-19T16:33:54.824+08:00', 6002, '飞龙机动 打出去，两条幼龙站场。'),
+      // 下一局（17:33，同回合号 16）
+      mkTurn('2026-12-19T17:33:49.114+08:00', 7001, '第 16 回合,轮到我。\n建议:按费打:火球术(4费 伤害6)'),
+      mkSay('2026-12-19T17:33:54.824+08:00', 7002, '火球术 打出去。'),
+    ];
+    attachHost(world, events);
+
+    nowRef.t = Date.parse('2026-12-19T15:34:01.500+08:00');
+    world.onLines(REPLAY_LINES, false);
+    await world.chain;
+    const firstId = world.learning.snapshotData().facts[0]?.gameId;
+    assert.ok(firstId);
+
+    nowRef.t = Date.parse('2026-12-19T16:34:01.500+08:00');
+    const nextGame = shiftHour(REPLAY_LINES);
+    world.onLines(nextGame, false);
+    await world.chain;
+
+    const data = world.learning.snapshotData();
+    assert.equal(data.facts.length, 2);
+    const [f1, f2] = data.facts;
+    assert.notEqual(f1.gameId, f2.gameId);
+    const s1 = data.suggestions.filter((s) => s.gameId === f1.gameId);
+    const s2 = data.suggestions.filter((s) => s.gameId === f2.gameId);
+    const cursors = (list) => list.map((s) => (s.source === 'extension' ? s.cursor : s.spokenCursor)).sort((a, b) => a - b);
+    assert.deepEqual(cursors(s1), [5001, 5002], '第一局只记自己局内时间窗的扩展建议/播报');
+    assert.deepEqual(cursors(s2), [6001, 6002], '第二局（同回合号）只记自己局内时间窗，不串第一局/下一局');
+    assert.equal(s1.some((s) => s.plan.cards.some((c) => c.name === '火球术')), false, '上一局/下一局建议不混入');
+    assert.equal(s2.some((s) => s.plan.cards.some((c) => c.name === '火球术' || c.name === '投身战争')), false);
+    const spoken2 = s2.find((s) => s.source === 'speech');
+    assert.equal(spoken2.plan.cards[0].name, '飞龙机动');
+    assert.equal(spoken2.plan.cards[0].entityId, 117);
+    assert.equal(spoken2.association, 'spoken_before_action');
+    assert.equal(spoken2.comparison.outcome, 'match', '实际确实打出飞龙机动');
+    assert.equal(data.ruleErrors.filter((r) => r.gameId === f1.gameId || r.gameId === f2.gameId).length, 0);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('学习 allActions 不受 historySize 截断：>200 动作长局仍保留首回合与末动作及决策样本', () => {
+  const lines = [
+    'D 20:00:00.0000000 GameState.DebugPrintPower() - CREATE_GAME',
+    'D 20:00:00.0000000 GameState.DebugPrintGame() - GameType=GT_RANKED',
+    'D 20:00:00.0000000 GameState.DebugPrintGame() - FormatType=FT_STANDARD',
+    'D 20:00:00.0000000 GameState.DebugPrintPower() - GameEntity EntityID=1',
+    'D 20:00:00.0000000 GameState.DebugPrintPower() -     tag=STATE value=RUNNING',
+    'D 20:00:00.0000000 GameState.DebugPrintPower() -     tag=TURN value=1',
+    'D 20:00:00.0000000 GameState.DebugPrintPower() -     tag=CURRENT_PLAYER value=1',
+    'D 20:00:00.0000000 GameState.DebugPrintPower() - Player EntityID=2 PlayerID=1',
+    'D 20:00:00.0000000 GameState.DebugPrintPower() -     tag=PLAYER_ID value=1',
+    'D 20:00:00.0000000 GameState.DebugPrintPower() - Player EntityID=3 PlayerID=2',
+    'D 20:00:00.0000000 GameState.DebugPrintPower() -     tag=PLAYER_ID value=2',
+    'D 20:00:00.0000000 GameState.DebugPrintPower() - TAG_CHANGE Entity=3 tag=RESOURCES value=4',
+    'D 20:00:00.0000000 GameState.DebugPrintPower() - TAG_CHANGE Entity=3 tag=RESOURCES_USED value=0',
+    'D 20:00:00.1000000 GameState.DebugPrintPower() - FULL_ENTITY - Creating ID=68 CardID=CS2_024',
+    'D 20:00:00.1000000 GameState.DebugPrintPower() -     tag=CARDTYPE value=SPELL',
+    'D 20:00:00.1000000 GameState.DebugPrintPower() -     tag=COST value=2',
+    'D 20:00:00.1000000 GameState.DebugPrintPower() -     tag=ZONE value=HAND',
+    'D 20:00:00.1000000 GameState.DebugPrintPower() -     tag=CONTROLLER value=2',
+  ];
+  for (let i = 1; i <= 250; i += 1) {
+    lines.push(`D 20:00:00.2000000 GameState.DebugPrintPower() - TAG_CHANGE Entity=GameEntity tag=TURN value=${i}`);
+    lines.push('D 20:00:00.3000000 GameState.DebugPrintPower() - BLOCK_START BlockType=PLAY Entity=[entityName=寒冰箭 id=68 zone=HAND zonePos=1 cardId=CS2_024 player=2] EffectCardId=System.Collections.Generic.List`1[System.String] EffectIndex=0 Target=0 SubOption=-1 ');
+    lines.push('D 20:00:00.3000000 GameState.DebugPrintPower() - BLOCK_END');
+  }
+  const p = new PowerLogParser(() => '2026-12-19T20:00:10+08:00');
+  p.setLocalPlayerId(2);
+  p.setHistoryLimit(50);
+  p.feed(lines);
+  assert.equal(p.recent(300).length, 50, 'recent 仍遵守 historySize');
+  const all = p.allActions(2000);
+  assert.equal(all.length, 250, '学习动作不被 historySize 截断');
+  assert.equal(all[0].turn, 1);
+  assert.equal(all[0].seq, 1);
+  assert.equal(all[all.length - 1].turn, 250);
+  assert.equal(all[all.length - 1].seq, 250);
+  const fact = {
+    gameId: 'long-game', schemaVersion: 1, startedAt: '', endedAt: '', mode: 'GT_RANKED', versionKey: 'v',
+    deckFingerprint: 'd', myClass: '法师', oppClass: '战士', localPlayerId: 2, profileKey: 'local:2',
+    eligible: true, turns: 250, opening: null, turnStates: [],
+    actions: LearningStore.toFactActions(all),
+  };
+  assert.equal(fact.actions.length, 250);
+  const decisions = classifyDecisions(fact).filter((d) => d.category === 'resource');
+  assert.ok(decisions.some((d) => d.turn === 1 && d.choice === 'commit'), '第 1 回合决策样本不能因截断丢失');
+  assert.ok(decisions.some((d) => d.turn === 250 && d.choice === 'commit'), '末回合决策样本仍保留');
 });
 
 test('解析播报方案不泄漏原文：只抽结构化牌名/动作/目标名', () => {
