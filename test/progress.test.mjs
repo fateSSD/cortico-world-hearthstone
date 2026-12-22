@@ -85,6 +85,15 @@ test('竞技场累计：普通 5胜2负 与地下 12胜3负 结轮、手动校�
     assert.equal(store.snapshot().arena?.wins, 0);
     assert.equal(store.snapshot().arena?.losses, 2);
     assert.equal(store.snapshot().arena?.active, false);
+
+    // 结轮后新开一局地下竞技场，自动切回 0胜0负
+    const reset = store.prepareArenaForNewGame(underMeta, '战士');
+    assert.equal(reset, true);
+    assert.equal(store.snapshot().arena?.mode, 'underground');
+    assert.equal(store.snapshot().arena?.wins, 0);
+    assert.equal(store.snapshot().arena?.losses, 0);
+    assert.equal(store.snapshot().arena?.active, true);
+    assert.equal(store.briefForMeta(underMeta, true), '地下竞技场 · 0胜0负');
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

@@ -482,8 +482,28 @@ export class ProgressStore {
     return { recorded: true, summary };
   }
 
+  /** 新开一局竞技场对局时，若上一轮已结或模式切换，自动初始化为 0胜0负。 */
+  prepareArenaForNewGame(
+    meta?: Partial<GameMeta>,
+    myHeroClass = '',
+    now: string = new Date().toISOString(),
+  ): boolean {
+    const aMode = arenaModeFromMeta(meta);
+    if (!aMode) return false;
+    if (!this.state.arena || !this.state.arena.active || this.state.arena.mode !== aMode) {
+      this.resetArenaRun(aMode, myHeroClass, now);
+      return true;
+    }
+    if (!this.state.arena.heroClass && myHeroClass) {
+      this.state.arena.heroClass = myHeroClass;
+      this.state.arena.updatedAt = now;
+      this.save();
+    }
+    return false;
+  }
+
   /** 生成给提示词与 UI 用的紧凑一行摘要。 */
-  briefForMeta(meta?: Partial<GameMeta>): string {
+  briefForMeta(meta?: Partial<GameMeta>, inActiveGame = false): string {
     const label = formatModeLabel(meta);
     if (isRankedMeta(meta)) {
       const track = this.state.ladder[ladderFormatFromMeta(meta)];
@@ -495,6 +515,7 @@ export class ProgressStore {
     if (aMode) {
       const run = this.state.arena;
       if (run && run.mode === aMode) {
+        if (inActiveGame && !run.active) return `${label} · 0胜0负`;
         return `${label} · ${run.wins}胜${run.losses}负${run.active ? '' : '(已结)'}`;
       }
       return `${label} · 0胜0负`;

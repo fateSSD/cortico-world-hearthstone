@@ -309,6 +309,7 @@ async function main() {
         name: String(c.name),
         type: String(c.type),
       };
+      if (Number.isFinite(c.dbfId)) entry.dbfId = c.dbfId;
       if (Number.isFinite(c.techLevel) && c.techLevel > 0) entry.tier = c.techLevel;
       else if (Number.isFinite(c.cost)) entry.cost = c.cost;
       const tribes = formatTribes(c);
@@ -364,6 +365,7 @@ async function main() {
         cost: Number.isFinite(c.cost) ? c.cost : 0,
         cardClass: String(c.cardClass ?? 'NEUTRAL'),
       };
+      if (c.spellSchool) entry.spellSchool = String(c.spellSchool);
       if (Number.isFinite(c.attack)) entry.atk = c.attack;
       if (Number.isFinite(c.health)) entry.hp = c.health;
       const text = sanitizeCardText(c.id, cleanCardText(c.text));

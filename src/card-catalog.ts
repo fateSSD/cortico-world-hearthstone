@@ -25,6 +25,7 @@ export interface CardCatalogEntry {
   goldenId?: string;
   normalId?: string;
   isGolden?: boolean;
+  spellSchool?: string;
   slotHint?: 'GLOBAL_RULE' | 'PERSONAL_SLOT';
   category?: string;
   skinParentId?: string;
@@ -35,6 +36,7 @@ export interface CardCatalogEntry {
 }
 
 export interface BgMinDictEntry {
+  dbfId?: number;
   name: string;
   type: string;
   tier?: number;
@@ -46,6 +48,7 @@ export interface BgMinDictEntry {
   goldenId?: string;
   normalId?: string;
   isGolden?: boolean;
+  spellSchool?: string;
   slotHint?: 'GLOBAL_RULE' | 'PERSONAL_SLOT';
   category?: string;
   skinParentId?: string;
@@ -64,6 +67,7 @@ export interface ConstructedMinDictEntry {
   type: string;
   cost?: number;
   cardClass?: string;
+  spellSchool?: string;
   atk?: number;
   hp?: number;
   text?: string;
@@ -202,6 +206,16 @@ const CLASS_ZH: Record<string, string> = {
   WARRIOR: '战士',
 };
 
+const SPELL_SCHOOL_ZH: Record<string, string> = {
+  HOLY: '神圣',
+  SHADOW: '暗影',
+  FIRE: '火焰',
+  FROST: '冰霜',
+  NATURE: '自然',
+  ARCANE: '奥术',
+  FEL: '邪能',
+};
+
 const BG_TYPE_ZH: Record<string, string> = {
   MINION: '随从',
   SPELL: '法术',
@@ -261,6 +275,7 @@ interface CatalogState {
   rules: BgSeasonRules;
   bgNameIndex: Map<string, string[]>;
   conNameIndex: Map<string, string[]>;
+  bgDbfIndex: Map<number, string>;
   aliasIndex: Map<string, string>;
 }
 
@@ -328,6 +343,20 @@ function buildNameIndex(dict: Record<string, { name?: string }>): Map<string, st
       index.set(key, arr);
     }
     arr.push(id);
+  }
+  return index;
+}
+
+function buildBgDbfIndex(dict: Record<string, BgMinDictEntry>): Map<number, string> {
+  const index = new Map<number, string>();
+  for (const [id, item] of Object.entries(dict)) {
+    const dbfId = item?.dbfId;
+    if (!Number.isFinite(dbfId) || (dbfId as number) <= 0) continue;
+    const key = Number(dbfId);
+    const prev = index.get(key);
+    if (!prev || ((prev.endsWith('_G') || dict[prev]?.isGolden) && !id.endsWith('_G') && !item.isGolden)) {
+      index.set(key, id);
+    }
   }
   return index;
 }
@@ -417,6 +446,7 @@ function buildCatalogState(dataDir?: string | null): CatalogState {
     rules,
     bgNameIndex: buildNameIndex(bgDict),
     conNameIndex: buildNameIndex(conDict),
+    bgDbfIndex: buildBgDbfIndex(bgDict),
     aliasIndex,
   };
 }
@@ -485,6 +515,7 @@ function bgDictToEntry(cardId: string, d: BgMinDictEntry): CardCatalogEntry {
 
 function conDictToEntry(cardId: string, d: ConstructedMinDictEntry): CardCatalogEntry {
   const cls = d.cardClass ? (CLASS_ZH[d.cardClass] ?? (d.cardClass === 'NEUTRAL' ? undefined : d.cardClass)) : undefined;
+  const spellSchool = d.spellSchool ? (SPELL_SCHOOL_ZH[d.spellSchool] ?? d.spellSchool) : undefined;
   return {
     cardId,
     name: d.name,
@@ -496,6 +527,7 @@ function conDictToEntry(cardId: string, d: ConstructedMinDictEntry): CardCatalog
     attack: d.atk,
     health: d.hp,
     text: d.text || '',
+    ...(spellSchool ? { spellSchool } : {}),
     ...(d.heroPowerId ? { heroPowerId: d.heroPowerId } : {}),
     ...(d.heroPowerName ? { heroPowerName: d.heroPowerName } : {}),
     ...(d.heroPowerCost !== undefined ? { heroPowerCost: d.heroPowerCost } : {}),
@@ -510,6 +542,15 @@ export function lookupBgCard(cardId: string): CardCatalogEntry | null {
   const d = bgDict[cardId] ?? bgDict[cardId.replace(VARIANT_PREFIX, '')] ?? (baseSkin !== cardId ? bgDict[baseSkin] : undefined);
   if (d) return bgDictToEntry(cardId, d);
   return null;
+}
+
+export function lookupBgCardByDbfId(dbfId: number): CardCatalogEntry | null {
+  if (!Number.isFinite(dbfId) || dbfId <= 0) return null;
+  const { bgDbfIndex, bgDict } = ensureCatalog();
+  const cardId = bgDbfIndex.get(Math.floor(dbfId));
+  if (!cardId) return null;
+  const d = bgDict[cardId];
+  return d ? bgDictToEntry(cardId, d) : null;
 }
 
 export function lookupConstructedCard(cardId: string): CardCatalogEntry | null {
@@ -726,6 +767,9 @@ export function formatCatalogEntries(entries: readonly CardCatalogEntry[]): stri
         headBits.push(e.mode === 'battlegrounds' && e.cardType === '随从' ? `${e.tierOrCost}本` : `${e.tierOrCost}费`);
       }
       if (e.tribe) headBits.push(e.tribe);
+      if (e.mode === 'constructed' && e.rawType === 'SPELL') {
+        headBits.push(e.spellSchool ? `${e.spellSchool}派系` : '无派系');
+      }
       if (e.attack !== undefined && e.health !== undefined) headBits.push(`${e.attack}/${e.health}`);
       if (e.rawType === 'HERO' && e.heroPowerName) {
         const hpCost = `${e.heroPowerCost ?? 0}费`;

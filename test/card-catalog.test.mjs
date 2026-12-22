@@ -12,6 +12,7 @@ import {
   getSeasonRules,
   initCardCatalog,
   lookupBgCard,
+  lookupBgCardByDbfId,
   lookupCardById,
   lookupConstructedCard,
   searchCardCatalog,
@@ -55,6 +56,17 @@ test('内嵌 4 份瘦身 JSON 校验通过且支持普金卡双向关联', () =>
   // 缺失卡不猜测、不造假
   assert.equal(lookupBgCard('NON_EXISTENT_BG_999'), null);
   assert.equal(lookupCardById('NON_EXISTENT_BG_999', 'battlegrounds'), null);
+
+  // dbfId 反查全局神明 + 传统法术派系标注
+  const yshaarj = lookupBgCardByDbfId(132532);
+  assert.ok(yshaarj);
+  assert.equal(yshaarj.name, '亚煞极');
+  const judgement = lookupConstructedCard('BE_154');
+  assert.ok(judgement);
+  assert.match(formatCatalogEntries([judgement]), /无派系/);
+  const holySpell = searchCardCatalog('生而平等', 'constructed', 'constructed', 2)[0];
+  assert.ok(holySpell);
+  assert.match(formatCatalogEntries([holySpell]), /神圣派系/);
 });
 
 test('倒排检索与高优先级三层覆写（层3 > 层2 > 层1）及外号别名映射', () => {

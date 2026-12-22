@@ -503,3 +503,160 @@ test('战棋真机顺序：先切 BOARD_VISUAL_STATE=1 再递增 TURN 时战斗�
   assert.equal(bg.snapshot().opponentHistory['塔维什·雷矛']?.lastMetTurn, 9);
   assert.equal(bmStatus(), '已结束');
 });
+
+test('2026-12-22 战棋真机回归：终局 LOST 延后等名次、全局神明亚煞极、扭曲币余额、0攻身材与词条摘要、皮肤对手按 playerId 归并及跨回合去重', () => {
+  const bg = new BattlegroundsEngine();
+  bg.reset('bg-20261222');
+
+  const initEvs = bg.feed([
+    'D 22:30:31.0000000 GameState.DebugPrintPower() - CREATE_GAME',
+    'D 22:30:31.0000000 GameState.DebugPrintGame() - GameType=GT_BATTLEGROUNDS',
+    'D 22:30:31.0000000 GameState.DebugPrintGame() - FormatType=FT_WILD',
+    'D 22:30:31.0000000 GameState.DebugPrintGame() - PlayerID=5, PlayerName=中津静流#51151',
+    'D 22:30:31.0000000 GameState.DebugPrintGame() - PlayerID=13, PlayerName=莉莉安·辛恩',
+    'D 22:30:31.0000000 GameState.DebugPrintPower() -     GameEntity EntityID=13',
+    'D 22:30:31.0000000 GameState.DebugPrintPower() -         tag=BACON_ALT_TAVERN_SYSTEM_ACTIVE value=1',
+    'D 22:30:31.0000000 GameState.DebugPrintPower() -         tag=BACON_GLOBAL_OLD_GOD_DBID value=132532',
+    'D 22:30:31.0000000 GameState.DebugPrintPower() -         tag=BACON_GLOBAL_OLD_GOD_SUMMON_REQ value=4',
+    'D 22:30:31.0000000 GameState.DebugPrintPower() -     Player EntityID=14 PlayerID=5 GameAccountId=[hi=144115211015832391 lo=99101792]',
+    'D 22:30:31.0000000 GameState.DebugPrintPower() -     Player EntityID=15 PlayerID=13 GameAccountId=[hi=0 lo=0]',
+    'D 22:30:31.5000000 GameState.DebugPrintPower() -     FULL_ENTITY - Creating ID=90 CardID=TB_BaconShop_HERO_70',
+    'D 22:30:31.5000000 GameState.DebugPrintPower() -         tag=CARDTYPE value=HERO',
+    'D 22:30:31.5000000 GameState.DebugPrintPower() -         tag=CONTROLLER value=5',
+    'D 22:30:31.5000000 GameState.DebugPrintPower() -         tag=HEALTH value=30',
+    'D 22:30:31.5000000 GameState.DebugPrintPower() -         tag=ARMOR value=19',
+    'D 22:30:31.5000000 GameState.DebugPrintPower() -     FULL_ENTITY - Creating ID=91 CardID=BG26_HERO_104',
+    'D 22:30:31.5000000 GameState.DebugPrintPower() -         tag=CARDTYPE value=HERO',
+    'D 22:30:31.5000000 GameState.DebugPrintPower() -         tag=CONTROLLER value=5',
+    'D 22:30:32.0000000 GameState.DebugPrintEntityChoices() - id=1 Player=中津静流#51151 TaskList=7 ChoiceType=MULLIGAN CountMin=1 CountMax=1',
+    'D 22:30:32.0000000 GameState.DebugPrintEntityChoices() -   Entities[0]=[entityName=比格沃斯先生 id=90 zone=HAND zonePos=1 cardId=TB_BaconShop_HERO_70 player=5]',
+    'D 22:30:32.0000000 GameState.DebugPrintEntityChoices() -   Entities[1]=[entityName=摇滚教父沃恩 id=91 zone=HAND zonePos=2 cardId=BG26_HERO_104 player=5]',
+    'D 22:31:27.0000000 GameState.DebugPrintPower() -     TAG_CHANGE Entity=中津静流#51151 tag=HERO_ENTITY value=90',
+    'D 22:31:27.0000000 GameState.DebugPrintPower() -     TAG_CHANGE Entity=90 tag=ZONE value=PLAY',
+    'D 22:31:27.0000000 GameState.DebugPrintPower() -     TAG_CHANGE Entity=90 tag=PLAYER_LEADERBOARD_PLACE value=1',
+    'D 22:31:27.0000000 GameState.DebugPrintPower() -     FULL_ENTITY - Creating ID=325 CardID=BG34_BlackMarket',
+    'D 22:31:27.0000000 GameState.DebugPrintPower() -         tag=CARDTYPE value=ENCHANTMENT',
+    'D 22:31:27.0000000 GameState.DebugPrintPower() -         tag=CONTROLLER value=5',
+    'D 22:31:27.0000000 GameState.DebugPrintPower() -         tag=ZONE value=PLAY',
+    'D 22:31:27.0000000 GameState.DebugPrintPower() -     FULL_ENTITY - Creating ID=326 CardID=BG_OldGod',
+    'D 22:31:27.0000000 GameState.DebugPrintPower() -         tag=CARDTYPE value=SPELL',
+    'D 22:31:27.0000000 GameState.DebugPrintPower() -         tag=CONTROLLER value=5',
+    'D 22:31:27.0000000 GameState.DebugPrintPower() -         tag=ZONE value=SECRET',
+    'D 22:31:27.0000000 GameState.DebugPrintPower() -         tag=QUEST_PROGRESS_TOTAL value=4',
+    'D 22:31:27.0000000 GameState.DebugPrintPower() -         tag=QUEST_PROGRESS value=0',
+    'D 22:31:27.0000000 GameState.DebugPrintPower() -     TAG_CHANGE Entity=中津静流#51151 tag=BACON_OLD_GOD_ATTACK value=3',
+    'D 22:31:27.0000000 GameState.DebugPrintPower() -     TAG_CHANGE Entity=中津静流#51151 tag=BACON_OLD_GOD_HEALTH value=2',
+    'D 22:31:27.0000000 GameState.DebugPrintPower() -     FULL_ENTITY - Creating ID=115 CardID=TB_BaconShop_HERO_95',
+    'D 22:31:27.0000000 GameState.DebugPrintPower() -         tag=CARDTYPE value=HERO',
+    'D 22:31:27.0000000 GameState.DebugPrintPower() -         tag=CONTROLLER value=13',
+    'D 22:31:27.0000000 GameState.DebugPrintPower() -         tag=ZONE value=SETASIDE',
+    'D 22:31:27.0000000 GameState.DebugPrintPower() -         tag=PLAYER_ID value=3',
+    'D 22:31:27.0000000 GameState.DebugPrintPower() -         tag=HEALTH value=30',
+    'D 22:31:28.0000000 GameState.DebugPrintPower() -     FULL_ENTITY - Creating ID=501 CardID=BG28_590',
+    'D 22:31:28.0000000 GameState.DebugPrintPower() -         tag=CARDTYPE value=MINION',
+    'D 22:31:28.0000000 GameState.DebugPrintPower() -         tag=CONTROLLER value=13',
+    'D 22:31:28.0000000 GameState.DebugPrintPower() -         tag=ZONE value=PLAY',
+    'D 22:31:28.0000000 GameState.DebugPrintPower() -         tag=ZONE_POSITION value=1',
+    'D 22:31:28.0000000 GameState.DebugPrintPower() -         tag=TECH_LEVEL value=1',
+    'D 22:31:28.0000000 GameState.DebugPrintPower() -         tag=HEALTH value=3',
+    'D 22:31:28.0000000 GameState.DebugPrintPower() -     FULL_ENTITY - Creating ID=502 CardID=BG36_245',
+    'D 22:31:28.0000000 GameState.DebugPrintPower() -         tag=CARDTYPE value=MINION',
+    'D 22:31:28.0000000 GameState.DebugPrintPower() -         tag=CONTROLLER value=5',
+    'D 22:31:28.0000000 GameState.DebugPrintPower() -         tag=ZONE value=PLAY',
+    'D 22:31:28.0000000 GameState.DebugPrintPower() -         tag=ZONE_POSITION value=1',
+    'D 22:31:28.0000000 GameState.DebugPrintPower() -         tag=ATK value=2',
+    'D 22:31:28.0000000 GameState.DebugPrintPower() -         tag=HEALTH value=4',
+    'D 22:31:29.0000000 GameState.DebugPrintPower() -     TAG_CHANGE Entity=GameEntity tag=TURN value=1',
+    'D 22:31:29.0000000 GameState.DebugPrintPower() -     TAG_CHANGE Entity=GameEntity tag=BOARD_VISUAL_STATE value=1',
+    'D 22:31:29.1000000 GameState.DebugPrintPower() -     TAG_CHANGE Entity=GameEntity tag=STEP value=MAIN_ACTION',
+  ]);
+  const hs = initEvs.find((e) => e.kind === 'hero_select');
+  assert.ok(hs);
+  assert.match(hs.text, /全局神明·亚煞极/);
+  assert.equal(initEvs.filter((e) => e.kind === 'recruit').length, 1);
+
+  const board1 = renderBgBoard(bg.snapshot(), true);
+  assert.match(board1, /全局神明·亚煞极/);
+  assert.match(board1, /秘密神明·亚煞极\[身材 3\/2 · 进度 0\/4\]/);
+  assert.match(board1, /翡翠始祖雏龙 0\/3\[1本·3币\]〔.*回合结束.*〕/);
+  assert.match(board1, /符文奥术师\[龙\]\(2\/4\)〔.*闪亮的戒指.*〕/);
+
+  bg.feed([
+    'D 22:43:07.0000000 GameState.DebugPrintPower() -     TAG_CHANGE Entity=GameEntity tag=TURN value=17',
+    'D 22:43:07.0000000 GameState.DebugPrintPower() -     TAG_CHANGE Entity=GameEntity tag=BACON_ALT_TAVERN_IN_PROGRESS value=1',
+    'D 22:43:07.0000000 GameState.DebugPrintPower() -     TAG_CHANGE Entity=中津静流#51151 tag=RESOURCES value=2',
+    'D 22:43:07.0000000 GameState.DebugPrintPower() -     TAG_CHANGE Entity=中津静流#51151 tag=RESOURCES_USED value=0',
+    'D 22:43:07.0000000 GameState.DebugPrintPower() -     TAG_CHANGE Entity=中津静流#51151 tag=BACON_ALT_TAVERN_COIN value=4',
+  ]);
+  const bm = bg.snapshot().seasonMechanics.personalSlots.find((s) => s.cardId === 'BG34_BlackMarket');
+  assert.equal(bm?.statusText, '进行中（扭曲币 2）');
+
+  const boundaryEvs = bg.feed([
+    'D 22:44:00.0000000 GameState.DebugPrintPower() -     TAG_CHANGE Entity=GameEntity tag=TURN value=18',
+    'D 22:44:00.1000000 GameState.DebugPrintPower() -     TAG_CHANGE Entity=GameEntity tag=BOARD_VISUAL_STATE value=2',
+    'D 22:44:00.2000000 GameState.DebugPrintPower() -     TAG_CHANGE Entity=中津静流#51151 tag=NEXT_OPPONENT_PLAYER_ID value=3',
+    'D 22:44:00.3000000 GameState.DebugPrintPower() -     FULL_ENTITY - Creating ID=990 CardID=BG20_HERO_283_SKIN_H',
+    'D 22:44:00.3000000 GameState.DebugPrintPower() -         tag=CARDTYPE value=HERO',
+    'D 22:44:00.3000000 GameState.DebugPrintPower() -         tag=CONTROLLER value=13',
+    'D 22:44:00.3000000 GameState.DebugPrintPower() -         tag=ZONE value=PLAY',
+    'D 22:44:00.3000000 GameState.DebugPrintPower() -         tag=PLAYER_ID value=3',
+    'D 22:44:00.3000000 GameState.DebugPrintPower() -         tag=HEALTH value=30',
+    'D 22:44:00.4000000 GameState.DebugPrintPower() -     TAG_CHANGE Entity=990 tag=BACON_COMBAT_PHASE_HERO value=1',
+    'D 22:44:00.5000000 GameState.DebugPrintPower() -     FULL_ENTITY - Creating ID=991 CardID=BG32_860',
+    'D 22:44:00.5000000 GameState.DebugPrintPower() -         tag=CARDTYPE value=MINION',
+    'D 22:44:00.5000000 GameState.DebugPrintPower() -         tag=CONTROLLER value=13',
+    'D 22:44:00.5000000 GameState.DebugPrintPower() -         tag=ZONE value=PLAY',
+    'D 22:44:00.5000000 GameState.DebugPrintPower() -         tag=ZONE_POSITION value=1',
+    'D 22:44:00.5000000 GameState.DebugPrintPower() -         tag=ATK value=10',
+    'D 22:44:00.5000000 GameState.DebugPrintPower() -         tag=HEALTH value=10',
+    'D 22:44:01.0000000 GameState.DebugPrintPower() -     TAG_CHANGE Entity=GameEntity tag=STEP value=MAIN_START',
+    'D 22:44:02.0000000 GameState.DebugPrintPower() -     TAG_CHANGE Entity=GameEntity tag=BOARD_VISUAL_STATE value=1',
+    'D 22:44:02.1000000 GameState.DebugPrintPower() -     TAG_CHANGE Entity=GameEntity tag=TURN value=19',
+    'D 22:44:02.2000000 GameState.DebugPrintPower() -     TAG_CHANGE Entity=GameEntity tag=STEP value=MAIN_ACTION',
+    'D 22:44:02.3000000 GameState.DebugPrintPower() -     TAG_CHANGE Entity=115 tag=HEALTH value=0',
+  ]);
+  assert.equal(boundaryEvs.filter((e) => e.kind === 'recruit').length, 1, '跨回合边界只应推 1 条 recruit');
+  const nextSnap = bg.snapshot();
+  assert.equal(nextSnap.nextOpponent?.lastMetTurn, 9, '按 PLAYER_ID 归并皮肤对手历史');
+  assert.match(renderBgBoard(nextSnap, false), /已阵亡幽灵/);
+
+  bg.feed([
+    'D 22:53:00.0000000 GameState.DebugPrintPower() -     TAG_CHANGE Entity=GameEntity tag=TURN value=24',
+    'D 22:53:00.1000000 GameState.DebugPrintPower() -     TAG_CHANGE Entity=GameEntity tag=BOARD_VISUAL_STATE value=2',
+    'D 22:53:01.0000000 GameState.DebugPrintPower() -     TAG_CHANGE Entity=莉莉安·辛恩 tag=BACON_OLD_GOD_ATTACK value=699',
+    'D 22:53:01.0000000 GameState.DebugPrintPower() -     TAG_CHANGE Entity=莉莉安·辛恩 tag=BACON_OLD_GOD_HEALTH value=351',
+    'D 22:53:01.1000000 GameState.DebugPrintPower() -     TAG_CHANGE Entity=中津静流#51151 tag=DAMAGE_DEALT_TO_HERO_LAST_TURN value=32',
+    'D 22:53:31.6612366 GameState.DebugPrintPower() -     TAG_CHANGE Entity=中津静流#51151 tag=PLAYSTATE value=LOST',
+  ]);
+  assert.equal(bg.isEnded(), false, 'LOST 先到时必须继续等名次行，不得抢跑重置');
+  const endEvs = bg.feed([
+    'D 22:53:31.6777121 GameState.DebugPrintPower() -     TAG_CHANGE Entity=[entityName=比格沃斯先生 id=90 zone=PLAY zonePos=0 cardId=TB_BaconShop_HERO_70 player=5] tag=PLAYER_LEADERBOARD_PLACE value=2',
+  ]);
+  assert.equal(bg.isEnded(), true);
+  const cEnd = endEvs.find((e) => e.kind === 'combat');
+  assert.ok(cEnd, '阵亡收尾前必须补发决胜回合战报');
+  assert.match(cEnd.text, /神明 699\/351/);
+  assert.match(cEnd.text, /32 点伤害/);
+  const endEv = endEvs.find((e) => e.kind === 'end');
+  assert.ok(endEv);
+  assert.match(endEv.text, /最终排名 第 2 名/);
+  assert.doesNotMatch(endEv.text, /第 1 名/);
+});
+
+test('战棋终局兜底：LOST 后无名次更新直接 FINAL_GAMEOVER 时绝不误报第 1 名', () => {
+  const bg = new BattlegroundsEngine();
+  bg.reset('bg-lost-fallback');
+  bg.feed([
+    ...sampleBgGameLines(),
+    'D 19:20:00.0000000 GameState.DebugPrintPower() -     TAG_CHANGE Entity=85 tag=PLAYER_LEADERBOARD_PLACE value=1',
+    'D 19:30:00.0000000 GameState.DebugPrintPower() -     TAG_CHANGE Entity=测试玩家#1234 tag=PLAYSTATE value=LOST',
+  ]);
+  assert.equal(bg.isEnded(), false);
+  const endEvs = bg.feed([
+    'D 19:30:01.0000000 GameState.DebugPrintPower() -     TAG_CHANGE Entity=GameEntity tag=STEP value=FINAL_GAMEOVER',
+  ]);
+  const endEv = endEvs.find((e) => e.kind === 'end');
+  assert.ok(endEv);
+  assert.doesNotMatch(endEv.text, /第 1 名/);
+  assert.match(endEv.text, /落败（名次待确认）/);
+});

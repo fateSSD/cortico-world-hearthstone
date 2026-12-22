@@ -20,6 +20,7 @@ import {
 } from './bg-tags.ts';
 import {
   getSeasonRules,
+  lookupBgCardByDbfId,
   lookupCardById,
   type BgChoiceSourceRuleSpec,
   type BgPersonalSlotRuleSpec,
@@ -43,6 +44,7 @@ export interface BgMinion {
   tribe?: string;
   keywords: string[];
   isGolden: boolean;
+  summary?: string;
 }
 
 export interface BgCardItem {
@@ -53,6 +55,7 @@ export interface BgCardItem {
   tier?: number;
   cardType: string;
   textMissing?: boolean;
+  summary?: string;
 }
 
 export interface BgSeasonMechanics {
@@ -88,6 +91,9 @@ export interface BgSeasonMechanics {
 
 export interface BgOpponentSnapshot {
   heroName: string;
+  playerId?: number;
+  aliases?: string[];
+  oldGodStats?: { atk: number; hp: number };
   lastMetTurn: number;
   tavernTier?: number;
   health?: number;
@@ -139,6 +145,7 @@ export interface BgEngineEvent {
     | 'hearthstone.bg.end';
   trigger: 'flush' | 'debounce' | 'piggyback';
   senderKey: string;
+  round?: number;
   deferred?: boolean;
   text: string;
   tags?: Array<'snapshot'>;
@@ -248,9 +255,12 @@ export class BattlegroundsEngine {
   private opponentHistory: Record<string, BgOpponentSnapshot> = {};
 
   private currentCombatOppEntityId: number | null = null;
+  private currentCombatOppPlayerId: number | null = null;
+  private currentCombatOppLobbyName = '';
   private currentCombatOppName = '';
   private currentCombatOppTier: number | undefined;
   private currentCombatOppHealth: number | undefined;
+  private currentCombatOppOldGod: { atk: number; hp: number } | null = null;
   private combatCapturedThisRound = false;
   private combatRoundTurn = 0;
   private seenBlackMarketTurn9 = false;
@@ -265,6 +275,7 @@ export class BattlegroundsEngine {
   private pendingEvents: BgEngineEvent[] = [];
 
   private gameComplete = false;
+  private pendingGameOver = false;
   private localPlayResult: 'WON' | 'LOST' | 'TIED' | null = null;
   private lastKnownPlace: number | null = null;
   private skippedHeroSelect = false;
@@ -292,9 +303,12 @@ export class BattlegroundsEngine {
     this.observedTribes.clear();
     this.opponentHistory = {};
     this.currentCombatOppEntityId = null;
+    this.currentCombatOppPlayerId = null;
+    this.currentCombatOppLobbyName = '';
     this.currentCombatOppName = '';
     this.currentCombatOppTier = undefined;
     this.currentCombatOppHealth = undefined;
+    this.currentCombatOppOldGod = null;
     this.combatCapturedThisRound = false;
     this.combatRoundTurn = 0;
     this.seenBlackMarketTurn9 = false;
@@ -307,6 +321,7 @@ export class BattlegroundsEngine {
     this.announcedEnd = false;
     this.pendingEvents = [];
     this.gameComplete = false;
+    this.pendingGameOver = false;
     this.localPlayResult = null;
     this.lastKnownPlace = null;
     this.skippedHeroSelect = false;
@@ -356,7 +371,7 @@ export class BattlegroundsEngine {
   }
 
   isEnded(): boolean {
-    return this.gameComplete || this.localPlayResult !== null;
+    return this.announcedEnd || this.gameComplete;
   }
 
   hasSkippedHeroSelectOnAttach(): boolean {
@@ -674,13 +689,26 @@ export class BattlegroundsEngine {
         const p = this.playersById.get(pid);
         if (p) this.applyPlayerTag(p, tag, val);
       } else if (!rawRef.startsWith('[') && !/^\d+$/.test(rawRef)) {
-        // 可能是还没在 Header 映射但已在 Player 实体出现过的本地玩家名
-        const local = this.getLocalPlayer();
-        if (local && !local.isBob && (!local.name || local.name === rawRef)) {
-          local.name = rawRef;
-          this.localPlayerName = rawRef;
-          this.playerIdByName.set(rawRef, local.playerId);
-          this.applyPlayerTag(local, tag, val);
+        // 实测 DebugPrintGame() 给 Bob 记的是旧名，而 TAG_CHANGE 用皮肤名（如「莉莉安·辛恩」）且不含战网 #tag
+        const bob = this.getBobPlayer();
+        const isBobAlias = Boolean(
+          bob
+          && rawRef !== this.localPlayerName
+          && !rawRef.includes('#')
+          && (tag === 'BACON_OLD_GOD_ATTACK' || tag === 'BACON_OLD_GOD_HEALTH'),
+        );
+        if (isBobAlias && bob) {
+          this.playerIdByName.set(rawRef, bob.playerId);
+          this.applyPlayerTag(bob, tag, val);
+        } else {
+          // 可能是还没在 Header 映射但已在 Player 实体出现过的本地玩家名
+          const local = this.getLocalPlayer();
+          if (local && !local.isBob && (!local.name || local.name === rawRef)) {
+            local.name = rawRef;
+            this.localPlayerName = rawRef;
+            this.playerIdByName.set(rawRef, local.playerId);
+            this.applyPlayerTag(local, tag, val);
+          }
         }
       }
       return;
@@ -758,9 +786,12 @@ export class BattlegroundsEngine {
         this.combatCapturedThisRound = false;
         this.combatRoundTurn = this.roundTurn;
         this.currentCombatOppEntityId = null;
+        this.currentCombatOppPlayerId = null;
+        this.currentCombatOppLobbyName = '';
         this.currentCombatOppName = '';
         this.currentCombatOppTier = undefined;
         this.currentCombatOppHealth = undefined;
+        this.currentCombatOppOldGod = null;
         const hero = this.getLocalHeroEntity();
         this.hpBeforeCombat = hero ? this.entityTotalHp(hero) : 0;
         this.refreshNextOpponentFallbackForCombat();
@@ -836,9 +867,27 @@ export class BattlegroundsEngine {
       }
     }
 
+    if (player.isBob && (tag === 'BACON_OLD_GOD_ATTACK' || tag === 'BACON_OLD_GOD_HEALTH') && this.phase === 'COMBAT') {
+      const n = Number(val);
+      if (Number.isFinite(n) && n > 0) {
+        const cur = this.currentCombatOppOldGod ?? { atk: 0, hp: 0 };
+        if (tag === 'BACON_OLD_GOD_ATTACK') cur.atk = n;
+        else cur.hp = n;
+        this.currentCombatOppOldGod = cur;
+      }
+    }
+
     if (!player.isBob && tag === 'PLAYSTATE' && (val === 'LOST' || val === 'WON' || val === 'TIED')) {
       this.localPlayResult = val;
-      this.finalizeGameOver();
+      if (val === 'WON') {
+        this.lastKnownPlace = 1;
+        this.finalizeGameOver();
+      } else {
+        // 实测 Power.log 会先写 PLAYSTATE=LOST，16ms 后才写最终 PLAYER_LEADERBOARD_PLACE=2；
+        // 此处先挂起结算，等名次行或 FINAL_GAMEOVER / STATE=COMPLETE 再收尾。
+        this.pendingGameOver = true;
+        this.phase = 'GAME_OVER';
+      }
     }
   }
 
@@ -865,7 +914,12 @@ export class BattlegroundsEngine {
       const localHero = this.getLocalHeroEntity();
       if (localHero && localHero.id === ent.id) {
         const place = Number(val);
-        if (Number.isFinite(place) && place > 0) this.lastKnownPlace = place;
+        if (Number.isFinite(place) && place > 0) {
+          this.lastKnownPlace = place;
+          if (this.pendingGameOver && !this.announcedEnd && (this.localPlayResult !== 'LOST' || place > 1)) {
+            this.finalizeGameOver();
+          }
+        }
       }
     }
 
@@ -968,7 +1022,10 @@ export class BattlegroundsEngine {
       const oppHero = this.findLobbyHeroByPlayerId(nextPid);
       if (oppHero) {
         this.currentCombatOppEntityId = oppHero.id;
-        this.currentCombatOppName = this.resolveEntityName(oppHero.id) || oppHero.cardId;
+        this.currentCombatOppPlayerId = nextPid;
+        const lobbyName = this.resolveEntityName(oppHero.id) || oppHero.cardId;
+        this.currentCombatOppLobbyName = lobbyName;
+        this.currentCombatOppName = lobbyName;
         this.currentCombatOppTier = numTag(oppHero.tags, 'PLAYER_TECH_LEVEL', 0) || undefined;
         this.currentCombatOppHealth = this.entityTotalHp(oppHero);
       }
@@ -976,10 +1033,13 @@ export class BattlegroundsEngine {
   }
 
   private recordCombatOpponentHero(heroEnt: RawEntity): void {
-    const pId = numTag(heroEnt.tags, 'PLAYER_ID', 0);
+    const pId = numTag(heroEnt.tags, 'PLAYER_ID', 0) || this.currentCombatOppPlayerId || 0;
     const lobbyHero = pId > 0 ? this.findLobbyHeroByPlayerId(pId) : undefined;
+    const lobbyName = lobbyHero ? this.resolveEntityName(lobbyHero.id) : '';
+    if (pId > 0) this.currentCombatOppPlayerId = pId;
+    if (lobbyName) this.currentCombatOppLobbyName = lobbyName;
     const resolved = this.resolveEntityName(heroEnt.id)
-      || (lobbyHero ? this.resolveEntityName(lobbyHero.id) : '')
+      || lobbyName
       || heroEnt.cardId
       || '未知对手';
     const isNewOppEntity = this.currentCombatOppEntityId !== heroEnt.id;
@@ -1030,6 +1090,7 @@ export class BattlegroundsEngine {
         tribe,
         keywords,
         isGolden: numTag(e.tags, 'PREMIUM', 0) > 0,
+        summary: compactCardSummary(catalog?.text),
       });
     }
     list.sort((a, b) => a.position - b.position || a.entityId - b.entityId);
@@ -1052,8 +1113,24 @@ export class BattlegroundsEngine {
     }
     if (!this.currentCombatOppName || oppBoard.length === 0) return;
     this.combatCapturedThisRound = true;
-    this.opponentHistory[this.currentCombatOppName] = {
-      heroName: this.currentCombatOppName,
+    const canonicalName = this.currentCombatOppLobbyName || this.currentCombatOppName;
+    const prevKey = this.currentCombatOppPlayerId !== null
+      ? Object.entries(this.opponentHistory).find(([, v]) => v.playerId === this.currentCombatOppPlayerId)?.[0]
+      : undefined;
+    const existing = this.opponentHistory[canonicalName] ?? (prevKey ? this.opponentHistory[prevKey] : undefined);
+    const aliasSet = new Set<string>(existing?.aliases ?? []);
+    if (this.currentCombatOppName && this.currentCombatOppName !== canonicalName) {
+      aliasSet.add(this.currentCombatOppName);
+    }
+    if (prevKey && prevKey !== canonicalName) {
+      aliasSet.add(prevKey);
+      delete this.opponentHistory[prevKey];
+    }
+    this.opponentHistory[canonicalName] = {
+      heroName: canonicalName,
+      ...(this.currentCombatOppPlayerId !== null ? { playerId: this.currentCombatOppPlayerId } : {}),
+      ...(aliasSet.size > 0 ? { aliases: [...aliasSet] } : {}),
+      ...(this.currentCombatOppOldGod ? { oldGodStats: { ...this.currentCombatOppOldGod } } : {}),
       lastMetTurn: this.combatRoundTurn > 0 ? this.combatRoundTurn : this.roundTurn,
       tavernTier: this.currentCombatOppTier,
       health: this.currentCombatOppHealth,
@@ -1074,8 +1151,17 @@ export class BattlegroundsEngine {
 
     const hero = this.getLocalHeroEntity();
     const hpAfter = hero ? this.entityTotalHp(hero) : this.hpBeforeCombat;
-    const damageTaken = Math.max(0, this.hpBeforeCombat - hpAfter);
-    const oppSnap = this.currentCombatOppName ? this.opponentHistory[this.currentCombatOppName] : undefined;
+    let damageTaken = Math.max(0, this.hpBeforeCombat - hpAfter);
+    if (damageTaken === 0 && this.localPlayResult === 'LOST') {
+      const lastDmg = numTag(this.getLocalPlayer()?.tags ?? {}, 'DAMAGE_DEALT_TO_HERO_LAST_TURN', 0);
+      if (lastDmg > 0) damageTaken = lastDmg;
+    }
+    const canonicalName = this.currentCombatOppLobbyName || this.currentCombatOppName;
+    const oppSnap = (canonicalName ? this.opponentHistory[canonicalName] : undefined)
+      ?? (this.currentCombatOppName ? this.opponentHistory[this.currentCombatOppName] : undefined);
+    if (oppSnap && this.currentCombatOppOldGod) {
+      oppSnap.oldGodStats = { ...this.currentCombatOppOldGod };
+    }
     const oppBefore = this.currentCombatOppHealth;
     let oppAfter = oppBefore;
     const trackedEnt = this.currentCombatOppEntityId !== null
@@ -1083,16 +1169,19 @@ export class BattlegroundsEngine {
       : undefined;
     if (trackedEnt) {
       oppAfter = this.entityTotalHp(trackedEnt);
-    } else if (this.currentCombatOppName) {
+    } else if (canonicalName || this.currentCombatOppName) {
       for (const e of this.entities.values()) {
-        if (e.tags.CARDTYPE === 'HERO' && !BOB_OR_PLACEHOLDER_HERO_RE.test(e.cardId) && (e.name === this.currentCombatOppName || lookupBgOrShared(e.cardId)?.name === this.currentCombatOppName)) {
+        const ename = e.name || lookupBgOrShared(e.cardId)?.name || '';
+        if (e.tags.CARDTYPE === 'HERO' && !BOB_OR_PLACEHOLDER_HERO_RE.test(e.cardId) && (ename === canonicalName || ename === this.currentCombatOppName)) {
           oppAfter = this.entityTotalHp(e);
           break;
         }
       }
     }
     const oppDamage = oppBefore !== undefined && oppAfter !== undefined ? Math.max(0, oppBefore - oppAfter) : 0;
-    const outcome = damageTaken > 0 ? '负' : oppDamage > 0 ? '胜' : '平或结果未知';
+    const outcome = damageTaken > 0 || this.localPlayResult === 'LOST' ? '负' : oppDamage > 0 ? '胜' : '平或结果未知';
+    const oppGod = this.currentCombatOppOldGod ?? oppSnap?.oldGodStats;
+    const oppGodNote = oppGod && (oppGod.atk > 1 || oppGod.hp > 1) ? `（对手神明 ${oppGod.atk}/${oppGod.hp}）` : '';
     const oppBoardText = oppSnap && oppSnap.board.length
       ? oppSnap.board.map((m) => `${m.isGolden ? '金·' : ''}${m.name}(${m.attack}/${m.health}${m.keywords.length ? ' ' + m.keywords.join('/') : ''})`).join('、')
       : '未捕获到对手随从';
@@ -1102,7 +1191,7 @@ export class BattlegroundsEngine {
       type: 'hearthstone.bg.combat',
       trigger: 'debounce',
       senderKey: `hs_bg:${this.matchId}:combat:t${round}`,
-      text: `第 ${round} 回合战斗结束：${outcome}${damageTaken > 0 ? `（我方受 ${damageTaken} 点伤害，剩余血甲 ${hpAfter}）` : oppDamage > 0 ? `（对对手造成 ${oppDamage} 点伤害）` : ''}。对手「${this.currentCombatOppName || '未知对手'}」开战阵容：${oppBoardText}。`,
+      text: `第 ${round} 回合战斗结束：${outcome}${damageTaken > 0 ? `（我方受 ${damageTaken} 点伤害，剩余血甲 ${hpAfter}）` : oppDamage > 0 ? `（对对手造成 ${oppDamage} 点伤害）` : ''}。对手「${this.currentCombatOppName || canonicalName || '未知对手'}」${oppGodNote}开战阵容：${oppBoardText}。`,
     });
   }
 
@@ -1124,6 +1213,7 @@ export class BattlegroundsEngine {
       type: 'hearthstone.bg.recruit',
       trigger,
       senderKey: `hs_bg:${this.matchId}:recruit:t${this.roundTurn}`,
+      round: this.roundTurn,
       deferred: true,
       tags: ['snapshot'],
       text: renderBgRecruitEvent(this.snapshot()),
@@ -1160,6 +1250,17 @@ export class BattlegroundsEngine {
     const progress = rule.progressTag ? numTag(ent.tags, rule.progressTag, 0) : 0;
     const doneByTag = rule.doneTag ? numTag(ent.tags, rule.doneTag, 0) > 0 : false;
     const done = doneByTag || (total > 0 && progress >= total);
+    if (ent.cardId === 'BG_OldGod') {
+      const localTags = this.getLocalPlayer()?.tags ?? {};
+      const ogAtk = numTag(localTags, 'BACON_OLD_GOD_ATTACK', 0);
+      const ogHp = numTag(localTags, 'BACON_OLD_GOD_HEALTH', 0);
+      const baseStatus = done && rule.doneStatus
+        ? rule.doneStatus
+        : total > 0
+          ? `进度 ${progress}/${total}`
+          : (rule.defaultStatus || '进行中');
+      return (ogAtk > 0 || ogHp > 0) ? `身材 ${ogAtk}/${ogHp} · ${baseStatus}` : baseStatus;
+    }
     if (done && rule.doneStatus) return rule.doneStatus;
     if (total > 0 && rule.statusTemplate) {
       return rule.statusTemplate
@@ -1173,8 +1274,20 @@ export class BattlegroundsEngine {
         this.seenBlackMarketTurn9 = true;
       }
       const entCoin = rule.coinTag ? numTag(ent.tags, rule.coinTag, -1) : -1;
-      const playerCoin = rule.coinTag ? numTag(this.getLocalPlayer()?.tags ?? {}, rule.coinTag, 0) : 0;
-      const coin = entCoin >= 0 ? entCoin : playerCoin;
+      const localTags = this.getLocalPlayer()?.tags ?? {};
+      const playerCoin = rule.coinTag ? numTag(localTags, rule.coinTag, 0) : 0;
+      let coin: number;
+      if (entCoin >= 0) {
+        coin = entCoin;
+      } else if (
+        ent.cardId === 'BG34_BlackMarket'
+        && (numTag(localTags, 'RESOURCES', 0) > 0 || numTag(localTags, 'RESOURCES_USED', 0) > 0)
+      ) {
+        // 实测 Player.BACON_ALT_TAVERN_COIN 是整局累计获取数，当前可用扭曲币是 RESOURCES + TEMP - USED。
+        coin = Math.max(0, numTag(localTags, 'RESOURCES', 0) + numTag(localTags, 'TEMP_RESOURCES', 0) - numTag(localTags, 'RESOURCES_USED', 0));
+      } else {
+        coin = playerCoin;
+      }
       return rule.inProgressTemplate.replace(/\{coin\}/g, String(coin));
     }
     if (ent.cardId === 'BG34_BlackMarket') {
@@ -1239,13 +1352,25 @@ export class BattlegroundsEngine {
 
   private finalizeGameOver(): void {
     if (this.announcedEnd) return;
+    if (this.combatRoundTurn > 0 && !this.announcedCombatRounds.has(this.combatRoundTurn)) {
+      this.settleCombatRound();
+    }
     this.phase = 'GAME_OVER';
     this.announcedEnd = true;
+    this.pendingGameOver = false;
     const state = this.snapshot();
     const hero = this.getLocalHeroEntity();
-    const place = this.lastKnownPlace
+    let place = this.lastKnownPlace
       ?? (hero ? numTag(hero.tags, 'PLAYER_LEADERBOARD_PLACE', 0) : 0);
-    const placeText = place > 0 ? `第 ${place} 名` : (this.localPlayResult === 'WON' ? '第 1 名' : '名次未知');
+    if (this.localPlayResult === 'WON') {
+      place = 1;
+    } else if (this.localPlayResult === 'LOST' && place === 1) {
+      // 严禁把旧回合残留的第 1 名缓存当成落败后的最终排名
+      place = 0;
+    }
+    const placeText = place > 0
+      ? `第 ${place} 名`
+      : (this.localPlayResult === 'LOST' ? '落败（名次待确认）' : '名次未知');
     const boardText = state.board.length
       ? state.board.map((m) => `${m.isGolden ? '金·' : ''}${m.name}(${m.attack}/${m.health})`).join('、')
       : '空场';
@@ -1328,6 +1453,7 @@ export class BattlegroundsEngine {
           tier: techTier > 0 ? techTier : undefined,
           cardType: catalog?.cardType || e.tags.CARDTYPE || '卡牌',
           textMissing: e.cardId ? !catalog?.text : undefined,
+          summary: compactCardSummary(catalog?.text),
         });
       }
       hand.sort((a, b) => a.entityId - b.entityId);
@@ -1345,9 +1471,14 @@ export class BattlegroundsEngine {
         const catalog = e.cardId ? lookupBgOrShared(e.cardId) : null;
         const isSpell = e.tags.CARDTYPE === 'BATTLEGROUND_SPELL';
         const techTier = numTag(e.tags, 'TECH_LEVEL', 0) || (!isSpell ? (catalog?.tierOrCost ?? 0) : 0);
-        const statsSuffix = !isSpell && numTag(e.tags, 'ATK', -1) >= 0
-          ? ` ${numTag(e.tags, 'ATK', 0)}/${Math.max(0, numTag(e.tags, 'HEALTH', 0) - numTag(e.tags, 'DAMAGE', 0))}`
-          : '';
+        const rawAtk = numTag(e.tags, 'ATK', -1);
+        const rawHp = numTag(e.tags, 'HEALTH', -1);
+        const hasStats = !isSpell && (rawAtk >= 0 || rawHp > 0 || catalog?.attack !== undefined || catalog?.health !== undefined);
+        const atkVal = rawAtk >= 0 ? rawAtk : (catalog?.attack ?? 0);
+        const hpVal = rawHp >= 0
+          ? Math.max(0, rawHp - numTag(e.tags, 'DAMAGE', 0))
+          : (catalog?.health ?? 0);
+        const statsSuffix = hasStats ? ` ${atkVal}/${hpVal}` : '';
         const overrideCost = numTag(e.tags, 'BACON_OVERRIDE_BG_COST', 0);
         let cost: number;
         if (isSpell) {
@@ -1364,6 +1495,7 @@ export class BattlegroundsEngine {
           tier: techTier > 0 ? techTier : undefined,
           cardType: isSpell ? '酒馆法术' : '随从',
           textMissing: e.cardId ? !catalog?.text : undefined,
+          summary: compactCardSummary(catalog?.text),
         });
       }
     }
@@ -1376,7 +1508,8 @@ export class BattlegroundsEngine {
       const oppHero = this.findLobbyHeroByPlayerId(nextPid);
       if (oppHero) {
         const oppName = this.resolveEntityName(oppHero.id) || '未知对手';
-        const met = this.opponentHistory[oppName];
+        const met = Object.values(this.opponentHistory).find((v) => v.playerId === nextPid)
+          ?? this.opponentHistory[oppName];
         nextOpponent = {
           heroName: oppName,
           tavernTier: numTag(oppHero.tags, 'PLAYER_TECH_LEVEL', 0) || undefined,
@@ -1455,6 +1588,33 @@ export class BattlegroundsEngine {
     }
     if (globalRules.length > 0) this.globalRulesCache = globalRules;
 
+    // 1b) 全局上古之神规则（Power.log: GameEntity.BACON_GLOBAL_OLD_GOD_DBID / SUMMON_REQ）
+    const resolveOldGod = () => {
+      let dbid = numTag(this.gameTags, 'BACON_GLOBAL_OLD_GOD_DBID', 0);
+      if (!dbid && localPid) {
+        for (const e of this.entities.values()) {
+          if (e.cardId === 'BG_OldGod' && e.tags.CONTROLLER === localPid) {
+            const evo = numTag(e.tags, 'BACON_EVOLUTION_CARD_ID', 0);
+            if (evo > 0) { dbid = evo; break; }
+          }
+        }
+      }
+      return dbid > 0 ? lookupBgCardByDbfId(dbid) : null;
+    };
+    const globalOldGod = resolveOldGod();
+    const oldGodReq = numTag(this.gameTags, 'BACON_GLOBAL_OLD_GOD_SUMMON_REQ', 0);
+    if (globalOldGod && !seenGlobal.has(globalOldGod.cardId)) {
+      seenGlobal.add(globalOldGod.cardId);
+      const godText = globalOldGod.text ? stripStaticCounter(globalOldGod.text) : '';
+      const reqSuffix = oldGodReq > 0 ? `（战斗中死亡 ${oldGodReq} 个友方畸变怪唤醒）` : '';
+      globalRules.push({
+        cardId: globalOldGod.cardId,
+        name: `全局神明·${globalOldGod.name}`,
+        summary: godText ? `本局全员共享神明「${globalOldGod.name}」：${godText}${reqSuffix}` : `本局全员共享神明「${globalOldGod.name}」${reqSuffix}`,
+        textMissing: !godText,
+      });
+    }
+
     // 2) 个人槽位与进度型（由 bg_season_rules.json personalSlotRules 声明式驱动）
     const personalSlots: BgSeasonMechanics['personalSlots'] = [];
     if (localPid) {
@@ -1462,8 +1622,16 @@ export class BattlegroundsEngine {
         const rule = this.matchPersonalSlotRule(e);
         if (!rule) continue;
         const cat = e.cardId ? lookupBgOrShared(e.cardId) : null;
-        const name = e.name || cat?.name || e.cardId;
-        const rawSummary = cat?.text ? stripStaticCounter(cat.text) : '';
+        let name = e.name || cat?.name || e.cardId;
+        let rawSummary = cat?.text ? stripStaticCounter(cat.text) : '';
+        let textMissing = !cat?.text;
+        if (e.cardId === 'BG_OldGod' && globalOldGod) {
+          name = `秘密神明·${globalOldGod.name}`;
+          if (globalOldGod.text) {
+            rawSummary = stripStaticCounter(globalOldGod.text);
+            textMissing = false;
+          }
+        }
         personalSlots.push({
           slotId: String(e.id),
           category: rule.category,
@@ -1471,7 +1639,19 @@ export class BattlegroundsEngine {
           name,
           statusText: this.renderPersonalSlotStatus(e, rule),
           summary: rawSummary || undefined,
-          textMissing: !cat?.text,
+          textMissing,
+        });
+      }
+      const localTags = this.getLocalPlayer()?.tags ?? {};
+      const bgAtk = numTag(localTags, 'BACON_BLOODGEMBUFFATKVALUE', 0);
+      const bgHp = numTag(localTags, 'BACON_BLOODGEMBUFFHEALTHVALUE', 0);
+      if (bgAtk > 0 || bgHp > 0) {
+        personalSlots.push({
+          slotId: 'bloodgem-buff',
+          category: 'OTHER',
+          cardId: 'BACON_BLOODGEMBUFF',
+          name: '鲜血宝石全局加成',
+          statusText: `+${1 + bgAtk}/+${1 + bgHp}`,
         });
       }
     }
@@ -1558,6 +1738,16 @@ function stripStaticCounter(text: string): string {
   return s.replace(/的\d{5,}/g, '的随从');
 }
 
+function compactCardSummary(rawText?: string, maxLen = 40): string | undefined {
+  if (!rawText) return undefined;
+  const s = stripStaticCounter(rawText).replace(/\s+/g, ' ').trim();
+  if (!s) return undefined;
+  // 纯关键词（如「嘲讽。」「圣盾。复生。」）已由 keywords 数组表达，跳过以免冗余
+  const strippedKw = s.replace(/(?:嘲讽|圣盾|复生|剧毒|烈毒|超级风怒|风怒|磁力|潜行|圣洁|冻结|冲锋|突袭|[。，、；：.,;\s])/g, '');
+  if (!strippedKw) return undefined;
+  return s.length > maxLen ? `${s.slice(0, maxLen - 1)}…` : s;
+}
+
 export function coalesceBgDeferredEvents(events: BgEngineEvent[]): BgEngineEvent[] {
   if (events.length <= 1) return events;
   const out: BgEngineEvent[] = [];
@@ -1567,7 +1757,8 @@ export function coalesceBgDeferredEvents(events: BgEngineEvent[]): BgEngineEvent
       out.push(ev);
       continue;
     }
-    const existing = deferredIdx.get(ev.senderKey);
+    const key = ev.kind === 'recruit' ? '__recruit__' : ev.senderKey;
+    const existing = deferredIdx.get(key);
     if (existing !== undefined) {
       const prev = out[existing];
       out[existing] = {
@@ -1575,7 +1766,7 @@ export function coalesceBgDeferredEvents(events: BgEngineEvent[]): BgEngineEvent
         trigger: prev.trigger === 'debounce' || ev.trigger === 'debounce' ? 'debounce' : ev.trigger,
       };
     } else {
-      deferredIdx.set(ev.senderKey, out.length);
+      deferredIdx.set(key, out.length);
       out.push({ ...ev });
     }
   }
@@ -1588,11 +1779,12 @@ function formatGlobalRulesBrief(rules: BgSeasonMechanics['globalRules']): string
   return `本局全局规则：${items.join('；')}。`;
 }
 
-function formatMinionLine(m: BgMinion): string {
+function formatMinionLine(m: BgMinion, includeSummary = false): string {
   const prefix = m.isGolden ? '金·' : '';
   const tribe = m.tribe ? `[${m.tribe}]` : '';
   const kw = m.keywords.length ? ` ${m.keywords.join('/')}` : '';
-  return `${m.position || '?'}.${prefix}${m.name}${tribe}(${m.attack}/${m.health}${kw})`;
+  const summary = includeSummary && m.summary ? `〔${m.summary}〕` : '';
+  return `${m.position || '?'}.${prefix}${m.name}${tribe}(${m.attack}/${m.health}${kw})${summary}`;
 }
 
 export function renderBgBoard(state: BgBoardState, includeShop = true): string {
@@ -1615,13 +1807,14 @@ export function renderBgBoard(state: BgBoardState, includeShop = true): string {
     lines.push(`个人机制：${state.seasonMechanics.personalSlots.map((s) => `${s.name}[${s.statusText}]${s.textMissing ? '(词条未收录)' : s.summary ? `(${s.summary})` : ''}`).join('；')}`);
   }
 
-  lines.push(`场面(${state.board.length}/7)：${state.board.length ? state.board.map(formatMinionLine).join(' | ') : '空场'}`);
-  lines.push(`手牌(${state.hand.length}${state.hand.length ? '，均0币免费打出' : ''})：${state.hand.length ? state.hand.map((c) => `${c.name}${c.tier ? `(${c.tier}本)` : ''}${c.textMissing ? '[未收录]' : ''}`).join('、') : '空'}`);
+  lines.push(`场面(${state.board.length}/7)：${state.board.length ? state.board.map((m) => formatMinionLine(m, true)).join(' | ') : '空场'}`);
+  lines.push(`手牌(${state.hand.length}${state.hand.length ? '，均0币免费打出' : ''})：${state.hand.length ? state.hand.map((c) => `${c.name}${c.tier ? `(${c.tier}本)` : ''}${c.textMissing ? '[未收录]' : c.summary ? `〔${c.summary}〕` : ''}`).join('、') : '空'}`);
 
   if (includeShop) {
     lines.push(`商店(${state.shop.length})：${state.shop.length ? state.shop.map((c) => {
       const label = c.cardType === '酒馆法术' ? '酒馆法术' : (c.tier ? `${c.tier}本` : c.cardType);
-      return `${c.name}[${label}${c.cost !== undefined ? `·${c.cost}币` : ''}]${c.textMissing ? '(未收录)' : ''}`;
+      const sum = c.textMissing ? '(未收录)' : c.summary ? `〔${c.summary}〕` : '';
+      return `${c.name}[${label}${c.cost !== undefined ? `·${c.cost}币` : ''}]${sum}`;
     }).join(' | ') : (state.phase === 'RECRUIT' ? '空' : '非招募阶段不可见')}`);
   }
 
@@ -1629,7 +1822,10 @@ export function renderBgBoard(state: BgBoardState, includeShop = true): string {
     const metText = state.nextOpponent.lastMetTurn !== undefined
       ? `上次交手第 ${state.nextOpponent.lastMetTurn} 回合`
       : '本局尚未交手';
-    lines.push(`下轮对手：${state.nextOpponent.heroName}（${state.nextOpponent.tavernTier ?? '?'}本，血甲 ${state.nextOpponent.health ?? '?'}，${metText}）`);
+    const hpText = state.nextOpponent.health === 0
+      ? '血甲 0·已阵亡幽灵'
+      : `血甲 ${state.nextOpponent.health ?? '?'}`;
+    lines.push(`下轮对手：${state.nextOpponent.heroName}（${state.nextOpponent.tavernTier ?? '?'}本，${hpText}，${metText}）`);
   }
 
   if (state.seasonMechanics.activeChoice) {
@@ -1658,7 +1854,10 @@ export function renderBgOpponentHistory(state: BgBoardState, heroName?: string):
   const entries = Object.values(state.opponentHistory);
   if (heroName && heroName.trim()) {
     const q = heroName.trim().toLowerCase();
-    const matched = entries.filter((e) => e.heroName.toLowerCase().includes(q));
+    const matched = entries.filter((e) =>
+      e.heroName.toLowerCase().includes(q)
+      || (e.aliases ?? []).some((a) => a.toLowerCase().includes(q)),
+    );
     if (!matched.length) {
       return GUARDRAIL_TEXT.opponent_not_met;
     }
@@ -1672,6 +1871,9 @@ export function renderBgOpponentHistory(state: BgBoardState, heroName?: string):
 }
 
 function formatOppHistoryLine(opp: BgOpponentSnapshot): string {
-  const board = opp.board.length ? opp.board.map(formatMinionLine).join(' | ') : '空场';
-  return `${opp.heroName}（第 ${opp.lastMetTurn} 回合交战 · ${opp.tavernTier ?? '?'}本 · 血甲 ${opp.health ?? '?'}）：${board}`;
+  const board = opp.board.length ? opp.board.map((m) => formatMinionLine(m, false)).join(' | ') : '空场';
+  const godNote = opp.oldGodStats && (opp.oldGodStats.atk > 1 || opp.oldGodStats.hp > 1)
+    ? ` · 神明 ${opp.oldGodStats.atk}/${opp.oldGodStats.hp}`
+    : '';
+  return `${opp.heroName}（第 ${opp.lastMetTurn} 回合交战 · ${opp.tavernTier ?? '?'}本 · 血甲 ${opp.health ?? '?'}${godNote}）：${board}`;
 }

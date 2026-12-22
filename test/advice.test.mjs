@@ -1986,3 +1986,28 @@ test('工具回执的【斩杀线】也要说清是清出来的，不是撞开�
   assert.match(line, /先清场后 16 全打脸/, `回执那一行要改口:${line}`);
   assert.doesNotMatch(line, /过墙后可打脸/, `别再说撞开的:${line}`);
 });
+
+test('历战无面者不进变形单解，力量展现不进无条件消灭单解（仍可作 3 点直伤）', () => {
+  const s = snap(
+    side({
+      health: 15, mana: 7, manaMax: 7,
+      handCards: [
+        { id: 1, cardId: 'YOG_501', name: '历战无面者', cost: 2 },
+        { id: 2, cardId: 'BE_559', name: '力量展现', cost: 2 },
+      ],
+    }),
+    side({
+      isLocal: false, health: 30,
+      minions: [
+        minion({ id: 21, name: '黑曜亡魂', atk: 4, health: 6, taunt: true }),
+        minion({ id: 22, name: '恐惧猎犬训练师', atk: 2, health: 3 }),
+      ],
+    }),
+  );
+  const a = advise(s);
+  assert.equal(a.singleRemovals.some((r) => r.cardId === 'YOG_501'), false, '自身复制随从不得当成变形解牌');
+  assert.equal(a.singleRemovals.some((r) => r.cardId === 'BE_559' && r.kind === 'destroy'), false, '条件消灭牌不得无条件当成消灭');
+  const powerPlay = a.singleRemovals.find((r) => r.cardId === 'BE_559');
+  assert.ok(powerPlay, '力量展现仍可作为 3 点直伤点杀 3 血随从');
+  assert.equal(powerPlay.kind, 'spell');
+});

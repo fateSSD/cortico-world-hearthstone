@@ -865,6 +865,7 @@ export class HearthstoneWorld implements World {
   private readonly pendingBgRecruitDeferred = new Map<string, { queuedAt: number; trigger: 'debounce' | 'piggyback' }>();
   /** 同回合上次已实际 render 交付的战棋招募文本，避免无可见变化的内部 tag 抖动重复刷屏。 */
   private readonly lastBgRecruitRendered = new Map<string, string>();
+  private lastBgRecruitRenderedText = '';
   private lastBgRecruitMatchId = '';
   /** 竞技场代次号：每次清空竞技场/重置选牌/停止时递增，防止在途 LLM 推演写回旧数据。 */
   private arenaGeneration = 0;
@@ -1651,6 +1652,7 @@ export class HearthstoneWorld implements World {
     this.retiredTurnAttempts.clear();
     this.pendingBgRecruitDeferred.clear();
     this.lastBgRecruitRendered.clear();
+    this.lastBgRecruitRenderedText = '';
     this.lastBgRecruitMatchId = '';
     this.host = null;
     this.log = null;
@@ -2073,8 +2075,11 @@ export class HearthstoneWorld implements World {
     // 启动时补历史不该开口:那局可能早就打完了,对着一局结束的牌说「对局开始」很怪
     if (!initial && !this.announcedStart && this.readyToAnnounce(snapshot)) {
       this.announcedStart = true;
+      if (snapshot.meta?.gameType && snapshot.meta.gameType !== 'UNKNOWN') {
+        this.progress.prepareArenaForNewGame(snapshot.meta, snapshot.me.heroClass);
+      }
       const modeBrief = snapshot.meta?.gameType && snapshot.meta.gameType !== 'UNKNOWN'
-        ? this.progress.briefForMeta(snapshot.meta)
+        ? this.progress.briefForMeta(snapshot.meta, !snapshot.ended)
         : undefined;
       this.enqueue(() => this.push(
         'hearthstone.game.start',
@@ -3989,12 +3994,13 @@ export class HearthstoneWorld implements World {
     if (bev.deferred && this.host && typeof pushMethod === 'function' && pushMethod.length > 0) {
       const expectedMatchId = this.bg.getMatchId();
       const expectedKind = bev.kind;
-      const expectedRound = this.bg.getTurn();
+      const expectedRound = bev.round ?? this.bg.getTurn();
       const initialText = bev.text;
 
       if (expectedMatchId !== this.lastBgRecruitMatchId) {
         this.pendingBgRecruitDeferred.clear();
         this.lastBgRecruitRendered.clear();
+        this.lastBgRecruitRenderedText = '';
         this.lastBgRecruitMatchId = expectedMatchId;
       }
 
@@ -4025,7 +4031,9 @@ export class HearthstoneWorld implements World {
             if (this.bg.isEnded() || this.bg.getPhase() !== 'RECRUIT' || this.bg.getTurn() !== expectedRound) return null;
             const rendered = renderBgBoard(this.bg.snapshot(), true);
             if (this.lastBgRecruitRendered.get(bev.senderKey) === rendered) return null;
+            if (rendered === this.lastBgRecruitRenderedText) return null;
             this.lastBgRecruitRendered.set(bev.senderKey, rendered);
+            this.lastBgRecruitRenderedText = rendered;
             return rendered;
           }
           return initialText;

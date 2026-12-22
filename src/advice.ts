@@ -1383,8 +1383,13 @@ export function singleRemovals(snapshot: GameSnapshot, deckHasDuplicates?: boole
       }
     };
 
-    // 1) 变形单解（连复生/亡语一起变掉，确定削攻）
-    if (fx.transform && !/所有/.test(note) && foe.length) {
+    const fullText = lookupConstructedCard(card.cardId)?.text ?? '';
+
+    // 1) 变形单解（连复生/亡语一起变掉，确定削攻；排除自身变形成复制的随从如「历战无面者」）
+    const isSelfTransform = /复制/.test(note)
+      || /变形成为.*复制|变形为.*复制|随机变形/.test(fullText)
+      || (isMinion && !/敌方|另一个|目标|一个随从变形/.test(fullText) && /变形成为/.test(fullText));
+    if (fx.transform && !/所有/.test(note) && !isSelfTransform && foe.length) {
       const target = [...foe].sort((a, b) => foeAtkContribution(b) - foeAtkContribution(a) || b.health - a.health)[0];
       if (target) {
         const cut = foeAtkContribution(target);
@@ -1396,8 +1401,9 @@ export function singleRemovals(snapshot: GameSnapshot, deckHasDuplicates?: boole
       }
     }
 
-    // 2) 消灭单解（过滤掉「所有」「牌/法力值」等非干净条件；「受伤」限定受伤随从）
-    if (fx.destroy && !/所有/.test(note) && !/攻击力|生命值|法力值|武器/.test(note) && foe.length) {
+    // 2) 消灭单解（过滤掉「所有」「牌/法力值」及带未确认条件的条件消灭如「力量展现」；「受伤」限定受伤随从）
+    const isConditionalDestroy = /如果|若你|改为消灭|本回合中获得过/.test(fullText);
+    if (fx.destroy && !isConditionalDestroy && !/所有/.test(note) && !/攻击力|生命值|法力值|武器/.test(note) && foe.length) {
       const injuredOnly = /受伤/.test(note);
       const pool = foe.filter((m) => !injuredOnly || m.health < m.maxHealth);
       const target = [...pool].sort((a, b) => foeAtkContribution(b) - foeAtkContribution(a) || b.health - a.health)[0];
