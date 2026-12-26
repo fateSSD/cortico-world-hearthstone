@@ -30,8 +30,8 @@ const REF = String.raw`(\[[^\]]*\]|\S+)`;
 const RE_GAME_ENTITY = /^GameEntity (?:Entity)?ID=(\d+)/;
 const RE_PLAYER_ENTITY = /^Player EntityID=(\d+) PlayerID=(\d+)/;
 const RE_FULL_CREATE = /^FULL_ENTITY - Creating (?:ID=(\d+)|Entity=(\[[^\]]*\]|\S+))(?: CardID=(\S*))?/;
-const RE_FULL_UPDATE = /^FULL_ENTITY - Updating Entity=(\[[^\]]*\]|\S+)(?: CardID=(\S*))?/;
-const RE_SHOW = /^(?:SHOW_ENTITY|CHANGE_ENTITY) - Updating Entity=(\[[^\]]*\]|\S+)(?: CardID=(\S*))?/;
+const RE_FULL_UPDATE = /^FULL_ENTITY - Updating (?:Entity=)?(\[[^\]]*\]|\S+)(?: CardID=(\S*))?/;
+const RE_SHOW = /^(?:SHOW_ENTITY|CHANGE_ENTITY) - Updating (?:Entity=)?(\[[^\]]*\]|\S+)(?: CardID=(\S*))?/;
 const RE_HIDE = /^HIDE_ENTITY - Entity=(\[[^\]]*\]|\S+) tag=(\w+) value=(.*)$/;
 const RE_TAG_CHANGE = /^TAG_CHANGE Entity=(\[[^\]]*\]|\S+) tag=(\w+) value=(.*)$/;
 const RE_BLOCK_START = /^BLOCK_START (.*)$/;
@@ -236,6 +236,29 @@ export interface TrackerSecretInfo {
   name?: string;
 }
 
+export type SecretZoneKind = 'secret' | 'quest' | 'side_quest' | 'questline' | 'sigil' | 'aura' | 'ritual' | 'objective';
+
+export interface QuestView {
+  entityId: number;
+  cardId: string;
+  name: string;
+  kind: 'quest' | 'side_quest' | 'questline';
+  progress: number;
+  total: number;
+  enteredTurn?: number;
+}
+
+export interface ObjectiveView {
+  entityId: number;
+  cardId: string;
+  name: string;
+  kind: 'sigil' | 'ritual' | 'objective';
+  countdown?: number;
+  progress?: number;
+  total?: number;
+  enteredTurn?: number;
+}
+
 export interface TrackerRawData {
   turn: number;
   localPlayerId: number;
@@ -257,6 +280,9 @@ export interface TrackerRawData {
     graveyardSpells: TrackerCardEvent[];
     secrets: TrackerSecretInfo[];
     revealedSecrets: TrackerCardEvent[];
+    quests?: QuestView[];
+    sigils?: ObjectiveView[];
+    objectives?: ObjectiveView[];
     handCards: TrackerHandSlot[];
   };
 }
@@ -409,6 +435,9 @@ export interface SideState {
    * 当「肯定没有光环」,少说一句比说反一句便宜。
    */
   auras?: { cardId: string; name: string }[];
+  quests?: QuestView[];
+  sigils?: ObjectiveView[];
+  objectives?: ObjectiveView[];
   minions: MinionView[];
   /**
    * 场上的武器。
@@ -653,14 +682,61 @@ const tagOn = (e: EntityState | undefined, name: string): boolean => tag(e, name
  * 的就不是奥秘,其余 SECRET 区实体仍按奥秘处理(未知卡也不会被误漏)。
  * 光环由 buildSide 按名字单独收进 `auras`;仪式/咒符既不进 `secrets` 也不进 `auras`。
  */
-const NOT_SECRET_RE = /(?:光环|仪式|咒符)/;
-function isSecretEntity(e: EntityState): boolean {
+const QUEST_FALLBACK_RE = /(?:^任务|支线任务|任务线)/;
+const SIGIL_FALLBACK_RE = /(?:咒符|邪能陷隙)/;
+const NON_SECRET_FALLBACK_RE = /(?:光环|仪式|咒符|邪能陷隙)/;
+
+/**
+ * `ZONE=SECRET` 实体权威分类：炉石把真奥秘、任务/支线任务/任务线、咒符、光环、仪式/倒计时目标全放进此区。
+ *
+ * 优先级 1：炉石原生标签（SIDE_QUEST / QUESTLINE / QUEST / SIGIL / OBJECTIVE / SECRET + 显式负判据）；
+ * 优先级 2：仅当上述原生标签全部缺失时才用名称/卡表摘要/完整卡面文本兜底（未揭示敌方暗牌仍按真奥秘处理）。
+ */
+export function classifySecretZoneEntity(e: { cardId?: string; name?: string; tags?: Record<string, string> }): SecretZoneKind {
+  const tags = e.tags ?? {};
   const loggedName = e.name || '';
-  const catalogName = cardName(e.cardId) || '';
-  const note = cardNote(e.cardId) || '';
-  return !NOT_SECRET_RE.test(loggedName)
-    && !NOT_SECRET_RE.test(catalogName)
-    && !NOT_SECRET_RE.test(note);
+  const catalogName = cardName(e.cardId ?? '') || '';
+  const note = cardNote(e.cardId ?? '') || '';
+  const fullText = (lookupConstructedCard(e.cardId ?? '')?.text ?? '').replace(/<[^>]+>/g, '');
+  const text = `${loggedName}\n${catalogName}\n${note}\n${fullText}`;
+
+  if (tags['SIDE_QUEST'] === '1') return 'side_quest';
+  if (tags['QUESTLINE'] === '1') return 'questline';
+  if (tags['QUEST'] === '1') return 'quest';
+  if (tags['SIGIL'] === '1') return 'sigil';
+  if (tags['OBJECTIVE'] === '1') {
+    if (/光环/.test(text)) return 'aura';
+    if (/仪式/.test(text)) return 'ritual';
+    return 'objective';
+  }
+  if (tags['SECRET'] === '1') return 'secret';
+
+  // 显式负判据：SECRET=0 或存在 QUEST_PROGRESS_TOTAL>0 绝不可归为真奥秘
+  const hasQuestTotal = num(tags['QUEST_PROGRESS_TOTAL'], 0) > 0;
+  if (tags['SECRET'] === '0' || hasQuestTotal) {
+    if (/光环/.test(text)) return 'aura';
+    if (/仪式/.test(text)) return 'ritual';
+    if (SIGIL_FALLBACK_RE.test(text)) return 'sigil';
+    if (/^支线任务[：:]/m.test(fullText) || /支线任务/.test(text)) return 'side_quest';
+    if (/^任务线[：:]/m.test(fullText) || /任务线/.test(text)) return 'questline';
+    if (/^任务[：:]/m.test(fullText) || /任务/.test(text) || hasQuestTotal) return 'quest';
+    return 'objective';
+  }
+
+  // 优先级 2：原生标签全缺（如未揭示敌方暗牌奥秘）
+  if (!e.cardId && !loggedName) return 'secret';
+  if (/光环/.test(text)) return 'aura';
+  if (/仪式/.test(text)) return 'ritual';
+  if (SIGIL_FALLBACK_RE.test(text)) return 'sigil';
+  if (/^支线任务[：:]/m.test(fullText) || /支线任务/.test(text)) return 'side_quest';
+  if (/^任务线[：:]/m.test(fullText) || /任务线/.test(text)) return 'questline';
+  if (/^任务[：:]/m.test(fullText) || QUEST_FALLBACK_RE.test(loggedName) || QUEST_FALLBACK_RE.test(catalogName) || QUEST_FALLBACK_RE.test(note)) return 'quest';
+  if (NON_SECRET_FALLBACK_RE.test(text)) return 'objective';
+  return 'secret';
+}
+
+function isSecretEntity(e: EntityState): boolean {
+  return classifySecretZoneEntity(e) === 'secret';
 }
 
 /**
@@ -1002,16 +1078,26 @@ export class PowerLogParser {
       this.current = id;
       return;
     }
-    // FULL_ENTITY / SHOW_ENTITY / CHANGE_ENTITY - Updating Entity=[...] CardID=XXX
-    if (/^(?:FULL_ENTITY|SHOW_ENTITY|CHANGE_ENTITY) - Updating Entity=/.test(text)) {
-      const taken = takeRef(text, 'Entity');
-      const ref = taken ? parseEntityRef(taken.raw) : null;
-      const id = this.resolveRef(ref);
-      if (id === null) { this.noteUnmatched(text); return; }
+    // FULL_ENTITY / SHOW_ENTITY / CHANGE_ENTITY - Updating [Entity=]... CardID=XXX
+    // RESET_GAME（如时间之沙）输出大量无 Entity= 前缀的头部，含玩家名与 [entityName=... id=N ...]。
+    if (/^(?:FULL_ENTITY|SHOW_ENTITY|CHANGE_ENTITY) - Updating /.test(text)) {
+      const after = text.replace(/^(?:FULL_ENTITY|SHOW_ENTITY|CHANGE_ENTITY) - Updating (?:Entity=)?/, '');
+      const cardIdx = after.lastIndexOf(' CardID=');
+      const refPart = (cardIdx >= 0 ? after.slice(0, cardIdx) : after).trim();
+      const cardId = cardIdx >= 0 ? /^ CardID=(\S*)/.exec(after.slice(cardIdx)) : null;
+      const ref = parseEntityRef(refPart);
+      let id = this.resolveRef(ref);
+      if (id === null && ref?.name && ref.id === undefined) {
+        id = this.resolvePlayerNameLoose(ref.name);
+      }
+      if (id === null) {
+        // 无法定位头部时必须清空 current，宁可丢弃也不允许后续缩进 tag= 行串写到上一个实体
+        this.current = null;
+        this.noteUnmatched(text);
+        return;
+      }
       const entity = this.ensure(id);
       if (ref?.name) entity.name = ref.name;
-      // 引用之后才是 CardID=;从引用结束处往后找,免得把 entityName 里的内容当成卡号
-      const cardId = / CardID=(\S*)/.exec(taken ? text.slice(taken.end) : text);
       if (cardId && cardId[1]) {
         entity.cardId = cardId[1];
         const curZone = tag(entity, 'ZONE');
@@ -1180,7 +1266,12 @@ export class PowerLogParser {
     const mapped = this.nameToPlayer.get(key);
     if (mapped !== undefined) {
       const bucket = this.tagsByPlayer[mapped - 1];
+      const otherBucket = this.tagsByPlayer[mapped === 1 ? 1 : 0];
       if (bucket) bucket[tagName] = value;
+      if (tagName === 'CURRENT_PLAYER' && value === '1') {
+        this.activePlayer = mapped;
+        if (otherBucket) otherBucket.CURRENT_PLAYER = '0';
+      }
       if (tagName === 'PLAYSTATE') this.checkEndState();
       if (tagName === 'CURRENT_PLAYER' && value === '1' && mapped === this.localPlayerId()) this.queueMyTurn();
       return;
@@ -1211,8 +1302,10 @@ export class PowerLogParser {
    * 之后全是名字形式 —— 盯着 activePlayer 会让它永远停在开局那个值上(实测 turn 事件一条都推不出来)。
    */
   private isMyTurnNow(): boolean {
-    if (this.localTags['CURRENT_PLAYER'] === '1') return true;
-    if (this.opponentTags['CURRENT_PLAYER'] === '1') return false;
+    const localCur = this.localTags['CURRENT_PLAYER'] === '1';
+    const oppCur = this.opponentTags['CURRENT_PLAYER'] === '1';
+    if (localCur && !oppCur) return true;
+    if (oppCur && !localCur) return false;
     return this.activePlayer === this.localPlayerId();
   }
 
@@ -1233,6 +1326,22 @@ export class PowerLogParser {
       this.entities.set(id, e);
     }
     return e;
+  }
+
+  private resolvePlayerNameLoose(name: string): number | null {
+    const clean = name.trim();
+    if (!clean) return null;
+    const direct = this.nameToPlayer.get(clean);
+    if (direct !== undefined) return this.entityOfPlayer.get(direct) ?? null;
+    const matches = new Set<number>();
+    for (const [key, pid] of this.nameToPlayer) {
+      if (key.replace(/#\d+$/, '') === clean) matches.add(pid);
+    }
+    if (matches.size === 1) return this.entityOfPlayer.get([...matches][0]) ?? null;
+    if (this.localName && this.localName.replace(/#\d+$/, '') === clean && (this.explicitLocalId || this.detectedLocalId !== null)) {
+      return this.entityOfPlayer.get(this.localPlayerId()) ?? null;
+    }
+    return null;
   }
 
   private resolveRef(ref: EntityRef | null): number | null {
@@ -1261,17 +1370,21 @@ export class PowerLogParser {
     entity.tags[rawName] = value;
     // GAME_SEED 只作稳定会话/fingerprint 输入（同局重放一致），不进入事实文本
     if (rawName === 'GAME_SEED' && value && !this.gameSeed) this.gameSeed = value;
-    // 数字形式的 CURRENT_PLAYER=1 会重复出现（同一玩家再次轮到时实体 tag 值没变），
-    // 必须在「值没变就返回」之前同步当前行动方/桶，否则 isMyTurn 会停在上一手。
-    if (rawName === 'CURRENT_PLAYER' && value === '1') {
+    // 数字形式的 CURRENT_PLAYER 会重复出现（同一玩家再次轮到时实体 tag 值没变），
+    // 必须在「值没变就返回」之前同步当前行动方与双桶，避免对手 1 先到造成的双 1 竞态。
+    if (rawName === 'CURRENT_PLAYER') {
       const owner = this.playerIdOf(id);
       if (owner !== null) {
-        this.activePlayer = owner;
-        this.numberedCurrentPlayer = owner;
         const ownBucket = this.tagsByPlayer[owner - 1];
-        if (ownBucket) ownBucket.CURRENT_PLAYER = '1';
         const otherBucket = this.tagsByPlayer[owner === 1 ? 1 : 0];
-        if (otherBucket) otherBucket.CURRENT_PLAYER = '0';
+        if (value === '1') {
+          this.activePlayer = owner;
+          this.numberedCurrentPlayer = owner;
+          if (ownBucket) ownBucket.CURRENT_PLAYER = '1';
+          if (otherBucket) otherBucket.CURRENT_PLAYER = '0';
+        } else if (value === '0') {
+          if (ownBucket) ownBucket.CURRENT_PLAYER = '0';
+        }
       }
     }
     if (before === value) return;
@@ -1598,17 +1711,6 @@ export class PowerLogParser {
     if (this.explicitLocalId) return this.localId;
     if (this.detectedLocalId !== null) return this.detectedLocalId;
     return this.localId;
-  }
-
-  /** 配置指定的本地玩家;传 0 表示交回自动判断。 */
-  setLocalPlayerId(id: number): void {
-    if (id === 1 || id === 2) {
-      this.localId = id;
-      this.explicitLocalId = true;
-    } else {
-      this.explicitLocalId = false;
-      this.localId = 1;
-    }
   }
 
   private entityCreatorName(e: EntityState): string | undefined {
@@ -1944,7 +2046,7 @@ export class PowerLogParser {
     return {
       playerId, isLocal, heroClass: '', heroName: '', heroCardId: '',
       health: 0, maxHealth: 0, armor: 0, heroAttack: 0, heroWindfury: false, fatigue: 0,
-      mana: 0, manaMax: 0, overload: 0, handCount: 0, handCards: [], coinCount: 0, coinMana: 0, deckCount: 0, secrets: 0, auras: [],
+      mana: 0, manaMax: 0, overload: 0, handCount: 0, handCards: [], coinCount: 0, coinMana: 0, deckCount: 0, secrets: 0, auras: [], quests: [], sigils: [], objectives: [],
       spellPower: 0,
       minions: [], weapon: null, playState: '', mulliganState: '',
       comboActive: false, imbueCount: 0, heroPower: null,
@@ -2034,6 +2136,9 @@ export class PowerLogParser {
     let deckCount = 0;
     let secrets = 0;
     const auras: { cardId: string; name: string }[] = [];
+    const quests: QuestView[] = [];
+    const sigils: ObjectiveView[] = [];
+    const objectives: ObjectiveView[] = [];
     let weapon: SideState['weapon'] = null;
     let heroPower: HeroPowerView | null = null;
     let heroPowerEntityId = 0;
@@ -2079,14 +2184,45 @@ export class PowerLogParser {
       }
       if (zone === 'DECK') { deckCount += 1; continue; }
       if (zone === 'SECRET') {
-        // 光环和奥秘同一个区:名字里带「光环」的挑出来单独记,不算奥秘;
-        // 仪式/咒符也在这个区,按 isSecretEntity 排除,既不算奥秘也不算光环。
-        // 名字取不到时退回卡表(起手摸到的实体常常只有 cardId)。
-        const loggedName = e.name || '';
-        const catalogName = cardName(e.cardId ?? '') || '';
-        if (/光环/.test(loggedName) || /光环/.test(catalogName)) {
-          auras.push({ cardId: e.cardId ?? '', name: /光环/.test(loggedName) ? loggedName : catalogName });
-        } else if (isSecretEntity(e)) secrets += 1;
+        const kind = classifySecretZoneEntity(e);
+        const sName = e.name || cardName(e.cardId ?? '') || '';
+        if (kind === 'secret') {
+          secrets += 1;
+        } else if (kind === 'aura') {
+          auras.push({ cardId: e.cardId ?? '', name: sName });
+        } else if (kind === 'quest' || kind === 'side_quest' || kind === 'questline') {
+          quests.push({
+            entityId: e.id,
+            cardId: e.cardId ?? '',
+            name: sName,
+            kind,
+            progress: tagNum(e, 'QUEST_PROGRESS', 0),
+            total: tagNum(e, 'QUEST_PROGRESS_TOTAL', 0),
+            ...(e.enteredSecretTurn !== undefined ? { enteredTurn: e.enteredSecretTurn } : {}),
+          });
+        } else if (kind === 'sigil') {
+          const countdown = tag(e, 'OBJECTIVE_COUNTDOWN') !== undefined ? tagNum(e, 'OBJECTIVE_COUNTDOWN', 0) : undefined;
+          sigils.push({
+            entityId: e.id,
+            cardId: e.cardId ?? '',
+            name: sName,
+            kind,
+            ...(countdown !== undefined ? { countdown } : {}),
+            ...(e.enteredSecretTurn !== undefined ? { enteredTurn: e.enteredSecretTurn } : {}),
+          });
+        } else {
+          const countdown = tag(e, 'OBJECTIVE_COUNTDOWN') !== undefined ? tagNum(e, 'OBJECTIVE_COUNTDOWN', 0) : undefined;
+          const total = tagNum(e, 'QUEST_PROGRESS_TOTAL', 0);
+          objectives.push({
+            entityId: e.id,
+            cardId: e.cardId ?? '',
+            name: sName,
+            kind,
+            ...(countdown !== undefined ? { countdown } : {}),
+            ...(total > 0 ? { progress: tagNum(e, 'QUEST_PROGRESS', 0), total } : {}),
+            ...(e.enteredSecretTurn !== undefined ? { enteredTurn: e.enteredSecretTurn } : {}),
+          });
+        }
         continue;
       }
       if (zone !== 'PLAY') continue;
@@ -2188,6 +2324,9 @@ export class PowerLogParser {
       deckCount,
       secrets,
       auras,
+      quests,
+      sigils,
+      objectives,
       minions,
       weapon,
       playState: this.playerTagValue(playerId, 'PLAYSTATE') ?? '',
@@ -2235,6 +2374,9 @@ export class PowerLogParser {
     const foeGraveyardSpells: TrackerCardEvent[] = [];
     const foeSecrets: TrackerSecretInfo[] = [];
     const foeRevealedSecrets: TrackerCardEvent[] = [];
+    const foeQuests: QuestView[] = [];
+    const foeSigils: ObjectiveView[] = [];
+    const foeObjectives: ObjectiveView[] = [];
     const foeHandRaw: { pos: number; slot: TrackerHandSlot }[] = [];
 
     for (const e of this.entities.values()) {
@@ -2297,18 +2439,49 @@ export class PowerLogParser {
       }
 
       if (zone === 'SECRET') {
-        // 与 snapshot 用同一判据：仪式/咒符/光环都不算对手未触发奥秘。
-        if (isSecretEntity(e)) {
-          const sName = e.name || cardName(e.cardId ?? '') || '';
+        const kind = classifySecretZoneEntity(e);
+        const sName = e.name || cardName(e.cardId ?? '') || '';
+        if (kind === 'secret') {
           foeSecrets.push({
             entityId: e.id,
             enteredTurn: e.enteredSecretTurn ?? 0,
             ...(e.cardId ? { cardId: e.cardId } : {}),
             ...(sName ? { name: sName } : {}),
           });
+        } else if (kind === 'quest' || kind === 'side_quest' || kind === 'questline') {
+          foeQuests.push({
+            entityId: e.id,
+            cardId: e.cardId ?? '',
+            name: sName,
+            kind,
+            progress: tagNum(e, 'QUEST_PROGRESS', 0),
+            total: tagNum(e, 'QUEST_PROGRESS_TOTAL', 0),
+            ...(e.enteredSecretTurn !== undefined ? { enteredTurn: e.enteredSecretTurn } : {}),
+          });
+        } else if (kind === 'sigil') {
+          const countdown = tag(e, 'OBJECTIVE_COUNTDOWN') !== undefined ? tagNum(e, 'OBJECTIVE_COUNTDOWN', 0) : undefined;
+          foeSigils.push({
+            entityId: e.id,
+            cardId: e.cardId ?? '',
+            name: sName,
+            kind,
+            ...(countdown !== undefined ? { countdown } : {}),
+            ...(e.enteredSecretTurn !== undefined ? { enteredTurn: e.enteredSecretTurn } : {}),
+          });
+        } else if (kind !== 'aura') {
+          const countdown = tag(e, 'OBJECTIVE_COUNTDOWN') !== undefined ? tagNum(e, 'OBJECTIVE_COUNTDOWN', 0) : undefined;
+          const total = tagNum(e, 'QUEST_PROGRESS_TOTAL', 0);
+          foeObjectives.push({
+            entityId: e.id,
+            cardId: e.cardId ?? '',
+            name: sName,
+            kind,
+            ...(countdown !== undefined ? { countdown } : {}),
+            ...(total > 0 ? { progress: tagNum(e, 'QUEST_PROGRESS', 0), total } : {}),
+            ...(e.enteredSecretTurn !== undefined ? { enteredTurn: e.enteredSecretTurn } : {}),
+          });
         }
       } else if (e.enteredSecretTurn !== undefined && e.cardId) {
-        // 真奥秘触发后进墓地才记已揭示；仪式/咒符同样排除。
         if (isSecretEntity(e)) foeRevealedSecrets.push(toCardEvent(e, e.graveyardTurn ?? e.enteredSecretTurn));
       }
 
@@ -2346,6 +2519,9 @@ export class PowerLogParser {
         graveyardSpells: foeGraveyardSpells,
         secrets: foeSecrets,
         revealedSecrets: foeRevealedSecrets,
+        quests: foeQuests,
+        sigils: foeSigils,
+        objectives: foeObjectives,
         handCards: foeHandRaw.map((x) => x.slot),
       },
     };
@@ -2457,7 +2633,16 @@ export function renderSnapshot(s: GameSnapshot): string {
       }).join('、')
       : '空场';
     const who = x.heroClass ? `${x.heroClass}${x.heroName ? `·${x.heroName}` : ''}` : '职业未知';
-    return `${title}:${who},${hp},${x.mana}/${x.manaMax} 水晶,手牌 ${x.handCount} 张,牌库 ${x.deckCount} 张${x.secrets ? `,奥秘 ${x.secrets} 个` : ''}${x.auras?.length ? `,光环 ${x.auras.length} 个` : ''}${x.fatigue ? `,疲劳 ${x.fatigue}` : ''}${weapon}\n  场面:${board}`;
+    const questNote = x.quests?.length
+      ? `,${x.quests.map((q) => `${q.kind === 'side_quest' ? '支线任务' : q.kind === 'questline' ? '任务线' : '任务'}:${q.name || '未知任务'}${q.total > 0 ? ` ${q.progress}/${q.total}` : ''}`).join('、')}`
+      : '';
+    const sigilNote = x.sigils?.length
+      ? `,${x.sigils.map((g) => `${g.name || '未知咒符'}(咒符${g.countdown !== undefined ? `·倒计时${g.countdown}` : ''})`).join('、')}`
+      : '';
+    const objNote = x.objectives?.length
+      ? `,${x.objectives.map((o) => `${o.name || '未知目标'}${o.total && o.total > 0 ? ` ${o.progress ?? 0}/${o.total}` : o.countdown !== undefined ? `(倒计时${o.countdown})` : ''}`).join('、')}`
+      : '';
+    return `${title}:${who},${hp},${x.mana}/${x.manaMax} 水晶,手牌 ${x.handCount} 张,牌库 ${x.deckCount} 张${x.secrets ? `,奥秘 ${x.secrets} 个` : ''}${x.auras?.length ? `,光环 ${x.auras.length} 个` : ''}${questNote}${sigilNote}${objNote}${x.fatigue ? `,疲劳 ${x.fatigue}` : ''}${weapon}\n  场面:${board}`;
   };
   const lines = [
     side(s.me, '我'),

@@ -152,6 +152,8 @@ export function detectAlerts(ctx: AlertContext): Alert[] {
   const { before, now } = ctx;
   const out: Alert[] = [];
   if (now.ended) return out;
+  // 换回合瞬态帧：CURRENT_PLAYER 先于 TURN 自增到达，此时 step=MAIN_NEXT 且 TURN 仍是旧值
+  if (now.step === 'MAIN_NEXT') return out;
 
   const me = now.me;
   const foe = now.opponent;
@@ -166,9 +168,12 @@ export function detectAlerts(ctx: AlertContext): Alert[] {
   if (myHp <= 5 && (!before || combined(before.me) > 5)) {
     out.push({ id: 'critical-health', text: `我只剩 ${poolText(me)}了。对面场上${boardText(foe)}。` });
   }
-  // 对面够得着斩杀
+  // 对面够得着斩杀（区分对手回合/我方回合时态）
   if (now.boardAttack.theirs >= myHp && now.boardAttack.theirs > 0 && (!before || before.boardAttack.theirs < combined(before.me))) {
-    out.push({ id: 'lethal-threat', text: `对手当前场攻合计 ${now.boardAttack.theirs},我的生命值加护甲是 ${myHp}——他下回合够得着斩杀。` });
+    const text = !now.isMyTurn
+      ? `对手这回合场攻合计 ${now.boardAttack.theirs}，我的血甲合计 ${myHp}——他此刻就够斩杀，注意扛住这波。`
+      : `对手当前场攻合计 ${now.boardAttack.theirs}，我的血甲合计 ${myHp}——若这回合不解场/架墙，他下回合够斩杀。`;
+    out.push({ id: 'lethal-threat', text });
   }
   // 自己被压场
   if (foe.minions.length >= ctx.swarmCount && (!before || before.opponent.minions.length < ctx.swarmCount)) {
@@ -603,15 +608,21 @@ export function lethalText(now: GameSnapshot): string {
     parts.push(`冲锋 ${plan.chargeDamage}(${plan.charges.map((x) => `${x.name} ${x.cost}费${x.damage}伤`).join(' + ')})`);
   }
 
-  const head = `斩杀线:${parts.join(' + ')} = ${plan.total},对手 ${target} 血(含护甲)`;
+  const isMyTurn = now.isMyTurn;
+  const prefix = isMyTurn ? '斩杀线:' : '参考斩杀线(下回合):';
+  const head = `${prefix}${parts.join(' + ')} = ${plan.total},对手 ${target} 血(含护甲)`;
 
   const lines: string[] = [];
+  if (!isMyTurn) {
+    lines.push('（当前是对手回合，无法操作；以下仅作我方下回合参考）');
+  }
   if (plan.total >= target && plan.total > 0) {
     lines.push(`${head} → 够斩杀${plan.total - target > 0 ? `,富余 ${plan.total - target}` : ',刚好'}。`);
   } else if (plan.total <= 0) {
-    lines.push(`斩杀线:这回合打不到脸。对手 ${target} 血(含护甲)。`);
+    lines.push(isMyTurn
+      ? `斩杀线:这回合打不到脸。对手 ${target} 血(含护甲)。`
+      : `参考斩杀线:目前打不到脸。对手 ${target} 血(含护甲)。`);
     if (taunts.length) {
-      // 「墙解得开但攻击力用完」和「墙根本解不开」是两件事,别混成一句
       lines.push(plan.wall.cleared
         ? `对面 ${taunts.length} 个嘲讽解得开,但攻击力全用在过墙上了。`
         : `对面 ${taunts.length} 个嘲讽,现有攻击力解不开。`);
@@ -622,17 +633,12 @@ export function lethalText(now: GameSnapshot): string {
 
   if (plan.wall.steps.length) lines.push(`过墙:${plan.wall.steps.join(';')}。`);
 
-  // 这套数字是**这回合**的。要问「下回合能不能收」,得先把对面会先动手这件事算进去。
-  //
-  // 实测 2026-10-24 第 19 回合:我 19 血、场攻 17(六只),对面 25 血;她按 17 去估下回合
-  // 的斩杀,可对面两个随从能动手,最坏情况下把我最贵的 6/8 和 5/5 换掉,只剩 6 点。
-  // 「我场攻 17」和「下回合我场攻 6」是两句话,只报前一句就是在骗人。
   const worse = worstCaseFaceAttack(now.me, now.opponent);
   const myBoard = now.me.minions.reduce((n, m) => n + Math.max(0, m.atk), 0);
   if (myBoard > 0 && worse < myBoard) {
     const attackers = now.opponent.minions.filter((m) => m.atk > 0 && !m.frozen).length;
     lines.push(
-      `注意:上面这些是这回合的账。他 ${attackers} 个随从能动手,每个只能咬一个 —— `
+      `注意:${isMyTurn ? '上面这些是这回合的账。' : '以上未计对手本回合接下来的交换。'}他 ${attackers} 个随从能动手,每个只能咬一个 —— `
       + `最坏情况下换成你场上最贵的 ${attackers} 只,下回合场攻只剩 ${worse}(现在 ${myBoard})。`
       + '要按最坏情况算斩杀,别按现在的场面算。',
     );
