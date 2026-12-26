@@ -683,20 +683,22 @@ const tagOn = (e: EntityState | undefined, name: string): boolean => tag(e, name
  * 光环由 buildSide 按名字单独收进 `auras`;仪式/咒符既不进 `secrets` 也不进 `auras`。
  */
 const QUEST_FALLBACK_RE = /(?:^任务|支线任务|任务线)/;
-const NON_SECRET_FALLBACK_RE = /(?:光环|仪式|咒符)/;
+const SIGIL_FALLBACK_RE = /(?:咒符|邪能陷隙)/;
+const NON_SECRET_FALLBACK_RE = /(?:光环|仪式|咒符|邪能陷隙)/;
 
 /**
  * `ZONE=SECRET` 实体权威分类：炉石把真奥秘、任务/支线任务/任务线、咒符、光环、仪式/倒计时目标全放进此区。
  *
  * 优先级 1：炉石原生标签（SIDE_QUEST / QUESTLINE / QUEST / SIGIL / OBJECTIVE / SECRET + 显式负判据）；
- * 优先级 2：仅当上述原生标签全部缺失时才用名称/摘要兜底（未揭示敌方暗牌仍按真奥秘处理）。
+ * 优先级 2：仅当上述原生标签全部缺失时才用名称/卡表摘要/完整卡面文本兜底（未揭示敌方暗牌仍按真奥秘处理）。
  */
 export function classifySecretZoneEntity(e: { cardId?: string; name?: string; tags?: Record<string, string> }): SecretZoneKind {
   const tags = e.tags ?? {};
   const loggedName = e.name || '';
   const catalogName = cardName(e.cardId ?? '') || '';
   const note = cardNote(e.cardId ?? '') || '';
-  const text = `${loggedName}\n${catalogName}\n${note}`;
+  const fullText = (lookupConstructedCard(e.cardId ?? '')?.text ?? '').replace(/<[^>]+>/g, '');
+  const text = `${loggedName}\n${catalogName}\n${note}\n${fullText}`;
 
   if (tags['SIDE_QUEST'] === '1') return 'side_quest';
   if (tags['QUESTLINE'] === '1') return 'questline';
@@ -714,10 +716,10 @@ export function classifySecretZoneEntity(e: { cardId?: string; name?: string; ta
   if (tags['SECRET'] === '0' || hasQuestTotal) {
     if (/光环/.test(text)) return 'aura';
     if (/仪式/.test(text)) return 'ritual';
-    if (/咒符/.test(text)) return 'sigil';
-    if (/支线任务/.test(text)) return 'side_quest';
-    if (/任务线/.test(text)) return 'questline';
-    if (/任务/.test(text) || hasQuestTotal) return 'quest';
+    if (SIGIL_FALLBACK_RE.test(text)) return 'sigil';
+    if (/^支线任务[：:]/m.test(fullText) || /支线任务/.test(text)) return 'side_quest';
+    if (/^任务线[：:]/m.test(fullText) || /任务线/.test(text)) return 'questline';
+    if (/^任务[：:]/m.test(fullText) || /任务/.test(text) || hasQuestTotal) return 'quest';
     return 'objective';
   }
 
@@ -725,10 +727,10 @@ export function classifySecretZoneEntity(e: { cardId?: string; name?: string; ta
   if (!e.cardId && !loggedName) return 'secret';
   if (/光环/.test(text)) return 'aura';
   if (/仪式/.test(text)) return 'ritual';
-  if (/咒符/.test(text)) return 'sigil';
-  if (/支线任务/.test(text)) return 'side_quest';
-  if (/任务线/.test(text)) return 'questline';
-  if (QUEST_FALLBACK_RE.test(loggedName) || QUEST_FALLBACK_RE.test(catalogName) || QUEST_FALLBACK_RE.test(note)) return 'quest';
+  if (SIGIL_FALLBACK_RE.test(text)) return 'sigil';
+  if (/^支线任务[：:]/m.test(fullText) || /支线任务/.test(text)) return 'side_quest';
+  if (/^任务线[：:]/m.test(fullText) || /任务线/.test(text)) return 'questline';
+  if (/^任务[：:]/m.test(fullText) || QUEST_FALLBACK_RE.test(loggedName) || QUEST_FALLBACK_RE.test(catalogName) || QUEST_FALLBACK_RE.test(note)) return 'quest';
   if (NON_SECRET_FALLBACK_RE.test(text)) return 'objective';
   return 'secret';
 }

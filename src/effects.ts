@@ -245,20 +245,22 @@ export function cardEffects(cardId: string): CardEffects {
     if (bothHeroes) fx.selfHeroDamage = Number(bothHeroes[1]) || 0;
   }
 
-  // 用完整卡面文本精确区分战吼自伤与对称全场伤，避免 cards.json 的 bN 把烈焰小鬼等算成敌方斩杀。
+  // 用完整卡面文本的战吼子句精确区分自伤与对称全场伤，避免 cards.json 的 bN 把烈焰小鬼/喷毒尸骸/赫达尼斯等算成敌方斩杀。
   if (fx.battlecry > 0) {
     const rawText = (lookupConstructedCard(cardId)?.text ?? '').replace(/<[^>]+>/g, '').replace(/\s+/g, ' ');
-    const isSym = /对每个英雄造成|对双方英雄造成|伤害\s*\d+\s*双方英雄|对所有(?:其他)?角色造成|伤害\s*\d+\s*群(?:随机)?己/.test(`${note} ${rawText}`);
+    // 剥离句号后的非战吼后续效果（如过量治疗/亡语/法术迸发），保留「战吼，亡语：」联合前缀
+    const bcClause = rawText.replace(/(?:^|。)\s*(?:过量治疗|连击|法术迸发|亡语|激励|荣誉消灭|暴怒|抉择)[：:].*$/u, '');
+    const isSym = /对每个英雄造成|对双方英雄造成|伤害\s*\d+\s*双方英雄|对所有(?:其他)?角色造成|伤害\s*\d+\s*群(?:随机)?己|敌人和你的英雄/.test(`${note} ${bcClause}`);
     const isSelfOnly = !isSym && (
-      /对你的英雄造成|对己方英雄造成|对你自己造成|对本随从造成/.test(rawText)
-      && !/对敌方英雄|对所有敌人|对一个敌人|选择一个角色/.test(rawText)
+      /对你的英雄造成|对己方英雄造成|对你自己造成|对本随从造成/.test(bcClause)
+      && !/对敌方英雄|对所有敌人|对一个敌人|选择一个角色/.test(bcClause)
     );
     if (isSym) {
       fx.battlecryTarget = 'symmetric';
       if (!fx.selfHeroDamage) fx.selfHeroDamage = fx.battlecry;
     } else if (isSelfOnly) {
       fx.battlecryTarget = 'self';
-      if (!fx.selfHeroDamage && /对你的英雄造成|对己方英雄造成|对你自己造成/.test(rawText) && !/洗入你的牌库/.test(rawText)) {
+      if (!fx.selfHeroDamage && /对你的英雄造成|对己方英雄造成|对你自己造成/.test(bcClause) && !/洗入你的牌库/.test(bcClause)) {
         fx.selfHeroDamage = fx.battlecry;
       }
     } else {

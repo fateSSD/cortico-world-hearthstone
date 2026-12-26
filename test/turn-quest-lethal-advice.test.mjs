@@ -348,3 +348,96 @@ test('P2-1: advice.ts 五项高频垃圾建议清理（空场单解/突袭重复
   });
   assert.match(briefAdvice(ovSnap).text, /过载 1/);
 });
+
+test('返修 P1-1: 14 张任务/支线任务/任务线及 DEEP_013t 无标签兜底 0 误判，且全库真奥秘 0 漏判', () => {
+  const missedSide = ['DRG_008', 'DRG_051', 'DRG_251', 'DRG_255', 'DRG_258', 'DRG_323'];
+  const missedLine = ['SW_091', 'SW_313'];
+  const missedQuest = ['ULD_140', 'ULD_155', 'ULD_724', 'UNG_116', 'UNG_940', 'UNG_942'];
+  for (const id of missedSide) assert.equal(classifySecretZoneEntity({ cardId: id, tags: {} }), 'side_quest', `${id} 应兜底为 side_quest`);
+  for (const id of missedLine) assert.equal(classifySecretZoneEntity({ cardId: id, tags: {} }), 'questline', `${id} 应兜底为 questline`);
+  for (const id of missedQuest) assert.equal(classifySecretZoneEntity({ cardId: id, tags: {} }), 'quest', `${id} 应兜底为 quest`);
+  assert.equal(classifySecretZoneEntity({ cardId: 'DEEP_013t', tags: {} }), 'sigil', 'DEEP_013t 邪能陷隙应兜底为 sigil');
+
+  const cards = JSON.parse(readFileSync(new URL('../src/data/cards.json', import.meta.url), 'utf8')).cards;
+  const full = JSON.parse(readFileSync(new URL('../src/data/cards_constructed.min.json', import.meta.url), 'utf8'));
+  for (const [id, entry] of Object.entries(cards)) {
+    const txt = ((full[id] && full[id].text) || '').replace(/<[^>]+>/g, '');
+    if (/^(?:支线任务|任务线|任务)[：:]/m.test(txt)) {
+      assert.notEqual(classifySecretZoneEntity({ cardId: id, tags: {} }), 'secret', `任务卡 ${id} 绝不可误判为 secret`);
+    }
+    if (/^奥秘(?:\s|$)/.test(entry[3] || '')) {
+      assert.equal(classifySecretZoneEntity({ cardId: id, tags: {} }), 'secret', `真奥秘 ${id} 绝不可漏判`);
+    }
+  }
+});
+
+test('返修 P1-2: RLK_079/LEG_RLK_079 混合对称自伤与 ETC_334 过量治疗剥离', () => {
+  for (const id of ['RLK_079', 'LEG_RLK_079']) {
+    const fx = cardEffects(id);
+    assert.equal(fx.battlecryTarget, 'symmetric', `${id} 应归为 symmetric`);
+    assert.equal(fx.selfHeroDamage, 2, `${id} 自伤应为 2`);
+
+    const lowSnap = makeSnap({
+      me: { mana: 5, manaMax: 5, health: 2, armor: 0, handCount: 1, handCards: [{ id: 1, cardId: id, name: '喷毒尸骸', cost: 1, prepared: false, poweredUp: false }] },
+      opponent: { health: 2, maxHealth: 30, armor: 0 },
+    });
+    assert.equal(planLethal(lowSnap).battlecryDamage, 0, `${id} 残血 2 不得报斩杀`);
+
+    const okSnap = makeSnap({
+      me: { mana: 5, manaMax: 5, health: 10, armor: 0, handCount: 1, handCards: [{ id: 1, cardId: id, name: '喷毒尸骸', cost: 1, prepared: false, poweredUp: false }] },
+      opponent: { health: 2, maxHealth: 30, armor: 0 },
+    });
+    const okPlan = planLethal(okSnap);
+    assert.equal(okPlan.battlecryDamage, 2);
+    assert.match(okPlan.battlecries[0].tag ?? '', /自伤2/);
+  }
+
+  assert.equal(cardEffects('ETC_334').battlecryTarget, 'self', 'ETC_334 剥离过量治疗子句后必须归为 self');
+  const etcSnap = makeSnap({
+    me: { mana: 5, manaMax: 5, health: 20, handCount: 1, handCards: [{ id: 2, cardId: 'ETC_334', name: '碎心歌手赫达尼斯', cost: 4, prepared: false, poweredUp: false }] },
+    opponent: { health: 4, maxHealth: 30, armor: 0 },
+  });
+  assert.equal(planLethal(etcSnap).battlecryDamage, 0, 'ETC_334 战吼打本随从绝不得算敌方斩杀');
+});
+
+test('返修 P1-3: 模拟 L134262-134264 换回合 MAIN_NEXT 瞬态不触发错位 T36·我的回合 告警', () => {
+  const before = makeSnap({
+    turn: 36, isMyTurn: false, step: 'MAIN_ACTION',
+    me: { health: 10, armor: 0 },
+    opponent: { minions: [{ id: 1, name: '大怪', cardId: 'TEST', atk: 5, health: 5, maxHealth: 5, taunt: false, divineShield: false, frozen: false, stealth: false, windfury: false, poisonous: false, lifesteal: false, reborn: false, rush: false, charge: false, cantAttack: false, spellPower: 0, canAttack: true }] },
+    boardAttack: { mine: 0, theirs: 5 },
+  });
+  const transient = makeSnap({
+    ...before, turn: 36, isMyTurn: true, step: 'MAIN_NEXT',
+    opponent: { minions: [{ id: 1, name: '大怪', cardId: 'TEST', atk: 12, health: 5, maxHealth: 5, taunt: false, divineShield: false, frozen: false, stealth: false, windfury: false, poisonous: false, lifesteal: false, reborn: false, rush: false, charge: false, cantAttack: false, spellPower: 0, canAttack: true }] },
+    boardAttack: { mine: 0, theirs: 12 },
+  });
+  assert.deepEqual(detectAlerts({ before, now: transient, alertHealth: 10, swarmCount: 5 }), [], 'MAIN_NEXT 瞬态帧不得产出错位告警');
+
+  const settled = makeSnap({ ...transient, turn: 37, isMyTurn: true, step: 'MAIN_READY' });
+  const alerts = detectAlerts({ before, now: settled, alertHealth: 10, swarmCount: 5 });
+  assert.ok(alerts.some((a) => a.id === 'lethal-threat'), '进入 T37 MAIN_READY 后应正常触发 lethal-threat');
+});
+
+test('返修 P2-1/P2-2: danger 分支不败冠军附带填场风险提示且 ENV_PROMPT 回合归属措辞一致', () => {
+  const dangerSnap = makeSnap({
+    turn: 35,
+    me: {
+      mana: 10, manaMax: 10, health: 16, armor: 0, handCount: 1,
+      handCards: [{ id: 90, cardId: 'TIME_872', name: '不败冠军', cost: 8, prepared: false, poweredUp: false }],
+    },
+    opponent: {
+      health: 40, maxHealth: 40, armor: 0,
+      minions: [{ id: 91, name: '大怪', cardId: 'TEST', atk: 17, health: 20, maxHealth: 20, taunt: false, divineShield: false, frozen: false, stealth: false, windfury: false, poisonous: false, lifesteal: false, reborn: false, rush: false, charge: false, cantAttack: false, spellPower: 0, canAttack: true }],
+    },
+    boardAttack: { mine: 0, theirs: 17 },
+  });
+  const brief = briefAdvice(dangerSnap);
+  assert.equal(brief.kind, 'danger');
+  assert.match(brief.text, /不败冠军/);
+  assert.match(brief.text, /注意战吼会为对手填场，防送嘲讽\/频率/);
+
+  const envPrompt = readFileSync(new URL('../ENV_PROMPT.md', import.meta.url), 'utf8');
+  assert.match(envPrompt, /【我方行动\/对手行动】/);
+  assert.match(envPrompt, /〔T·我的回合\/对手回合〕/);
+});

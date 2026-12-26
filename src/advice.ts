@@ -2069,8 +2069,11 @@ function briefAdviceBase(snapshot: GameSnapshot, opts: AdviceOptions = {}): Brie
       return true;
     });
     const highHpFoe = target > 15 || (target - a.lethal.total) >= 12;
+    const rushRisk = rush.length && isFoeSummonRiskCard(rush[0])
+      ? '（注意战吼会为对手填场，防送嘲讽/频率）'
+      : '';
     const rushNote = rush.length
-      ? `;另外手上 ${rush[0].name ?? rush[0].cardId} 打出来当回合${highHpFoe ? '可直接解场/控场' : '就能补刀'}`
+      ? `;另外手上 ${rush[0].name ?? rush[0].cardId} 打出来当回合${highHpFoe ? '可直接解场/控场' : '就能补刀'}${rushRisk}`
       : '';
     // 得靠硬币才上得去的牌也要说。8 水晶这回合,9 费的尤格-萨隆其实打得出来 ——
     // 只按 mana 算,它整排看着都是打不出的,他会以为这轮只剩挨打的份。

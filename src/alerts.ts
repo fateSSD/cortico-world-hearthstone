@@ -152,6 +152,8 @@ export function detectAlerts(ctx: AlertContext): Alert[] {
   const { before, now } = ctx;
   const out: Alert[] = [];
   if (now.ended) return out;
+  // 换回合瞬态帧：CURRENT_PLAYER 先于 TURN 自增到达，此时 step=MAIN_NEXT 且 TURN 仍是旧值
+  if (now.step === 'MAIN_NEXT') return out;
 
   const me = now.me;
   const foe = now.opponent;
