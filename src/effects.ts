@@ -10,6 +10,7 @@
  */
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import { lookupConstructedCard } from './card-catalog.ts';
 
 /**
  * 卡表一条记录。
@@ -75,8 +76,10 @@ export interface CardEffects extends BaseTagEffects {
   aoeHitsOwnMinions: boolean;
   /** 群体伤害是否也会打到己方英雄（「所有角色」）。 */
   aoeHitsOwnHero: boolean;
-  /** 打出时对己方英雄造成的确定自伤（0 = 无；覆盖群己与双方英雄）。 */
+  /** 打出时对己方英雄造成的确定自伤（0 = 无；覆盖群己、双方英雄与自伤战吼）。 */
   selfHeroDamage: number;
+  /** 战吼伤害对象类别：self=只伤己方/本随从/洗自伤牌；symmetric=双方英雄或所有其他角色；enemy=敌方或可控目标。 */
+  battlecryTarget?: 'enemy' | 'self' | 'symmetric';
 }
 
 const BASE_EMPTY: BaseTagEffects = {
@@ -240,6 +243,27 @@ export function cardEffects(cardId: string): CardEffects {
   } else {
     const bothHeroes = /伤害\s*(\d+)\s*双方英雄/.exec(note);
     if (bothHeroes) fx.selfHeroDamage = Number(bothHeroes[1]) || 0;
+  }
+
+  // 用完整卡面文本精确区分战吼自伤与对称全场伤，避免 cards.json 的 bN 把烈焰小鬼等算成敌方斩杀。
+  if (fx.battlecry > 0) {
+    const rawText = (lookupConstructedCard(cardId)?.text ?? '').replace(/<[^>]+>/g, '').replace(/\s+/g, ' ');
+    const isSym = /对每个英雄造成|对双方英雄造成|伤害\s*\d+\s*双方英雄|对所有(?:其他)?角色造成|伤害\s*\d+\s*群(?:随机)?己/.test(`${note} ${rawText}`);
+    const isSelfOnly = !isSym && (
+      /对你的英雄造成|对己方英雄造成|对你自己造成|对本随从造成/.test(rawText)
+      && !/对敌方英雄|对所有敌人|对一个敌人|选择一个角色/.test(rawText)
+    );
+    if (isSym) {
+      fx.battlecryTarget = 'symmetric';
+      if (!fx.selfHeroDamage) fx.selfHeroDamage = fx.battlecry;
+    } else if (isSelfOnly) {
+      fx.battlecryTarget = 'self';
+      if (!fx.selfHeroDamage && /对你的英雄造成|对己方英雄造成|对你自己造成/.test(rawText) && !/洗入你的牌库/.test(rawText)) {
+        fx.selfHeroDamage = fx.battlecry;
+      }
+    } else {
+      fx.battlecryTarget = 'enemy';
+    }
   }
   return fx;
 }

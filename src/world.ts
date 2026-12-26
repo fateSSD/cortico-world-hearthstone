@@ -2126,7 +2126,7 @@ export class HearthstoneWorld implements World {
     this.releaseExpiredUnrenderedTurn();
     // render 后事件已 append，persona.onDelivery 又没有完成期限：时间再长也不能据此判死重排。
     const effectiveWatermark = Math.max(this.lastAnnouncedTurn, this.queuedTurn);
-    if (!quiet && this.cfg.speakTurns && shouldAnnounceTurn(snapshot, effectiveWatermark)) {
+    if (!quiet && this.cfg.speakTurns && shouldAnnounceTurn(snapshot, effectiveWatermark, this.parser.diagnostics().localDetectedBy)) {
       const point: TurnPoint = {
         turn: snapshot.turn,
         myHp: snapshot.me.health, myArmor: snapshot.me.armor, myHand: snapshot.me.handCount, myBoard: boardLine(snapshot.me),
@@ -2255,7 +2255,8 @@ export class HearthstoneWorld implements World {
         // 每条前面标紧迫度 —— 她据此决定用什么口吻:轻描淡写、上心、还是直说撑不住了。
         // 方括号里:语气·表情。「·」后面那个词是桌宠立绘的表情 id,
         // 她要用 `pet_say` 的 `<表情>` 语法把它插进话里,但不许念出来。
-        const text = fresh.map((a) => `〔${TONE_LABEL[toneOf(a)]}·${faceOf(a)}〕${a.text}`).join('\n');
+        const turnTag = `T${snapshot.turn}·${snapshot.isMyTurn ? '我的回合' : '对手回合'}`;
+        const text = fresh.map((a) => `〔${turnTag}·${TONE_LABEL[toneOf(a)]}·${faceOf(a)}〕${a.text}`).join('\n');
         this.enqueue(() => this.push('hearthstone.alert', `hearthstone.alert:${fresh[0].id}`, text, 'flush'));
       }
     }
@@ -4094,7 +4095,9 @@ export class HearthstoneWorld implements World {
     const tailText = actions.length
       ? `\n最近动作（实际打出/攻击，非建议）:\n${actions.map((a) => `  第 ${a.turn} 回合 · ${a.text}`).join('\n')}`
       : '';
-    const meta = snapshot.ended ? '这局已结束。' : snapshot.isMyTurn ? '现在轮到我。' : '现在轮到对手。';
+    const meta = snapshot.ended
+      ? `第 ${snapshot.turn} 回合 · 这局已结束。`
+      : `第 ${snapshot.turn} 回合 · 现在轮到【${snapshot.isMyTurn ? '我方行动' : '对手行动'}】`;
     const progressLine = snapshot.meta?.gameType && snapshot.meta.gameType !== 'UNKNOWN'
       ? `模式与进度:${this.progress.briefForMeta(snapshot.meta)}\n`
       : '';
@@ -4102,7 +4105,7 @@ export class HearthstoneWorld implements World {
     const stalled = this.logStalled();
     const routerHead = this.router.toolHeaderPrefixes(120);
     const head = `${routerHead}${stalled ? `${stalled}\n\n` : ''}`;
-    return `${head}${progressLine}${renderSnapshot(snapshot)}\n${lethalText(snapshot)}\n${meta}${tailText}`;
+    return `${head}${meta}\n${progressLine}${renderSnapshot(snapshot)}\n${lethalText(snapshot)}${tailText}`;
   }
 
   private llmConfig(): LlmConfig | null {

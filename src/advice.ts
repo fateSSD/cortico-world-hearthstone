@@ -131,9 +131,19 @@ function describeCard(cardId: string): { name: string; baseCost: number; type: s
     // 名字保持卡面原名:已锻造是**状态**,不是另一个名字,所以标在摘要开头
     // (渲染格式是「名字(费用 note)」,摘要一定跟着名字出现)。
     const freed = /锻造后免/.test(rawNote);
-    const note = forged
+    let note = forged
       ? `${freed ? '已锻造,代价已免' : '已锻造'}·${rawNote.replace(/\(锻造后免\)\s*/g, '').replace(/(?:^|\s)锻造(?=\s|$)/g, ' ').trim()}`
       : rawNote;
+    // 地标（如赤红岩床）与休眠/过载关键前提补全，避免精简摘要丢掉「受伤随从 / 休眠一回合 / 过载 N」
+    const fullText = (lookupConstructedCard(cardId)?.text ?? '').replace(/<[^>]+>/g, '').replace(/\s+/g, ' ');
+    if (entry[2] === 'L' && fullText) {
+      const extras: string[] = [];
+      if (/受伤/.test(fullText) && !/受伤/.test(note)) extras.push('限受伤随从');
+      if (/休眠/.test(fullText) && !/休眠/.test(note)) extras.push('休眠一回合');
+      if (extras.length) note = `${note}(${extras.join('·')})`;
+    }
+    const ov = /过载[：:\s]*[（(]?(\d+)[）)]?/.exec(fullText || note);
+    if (ov && !/过载\s*\d/.test(note)) note = `${note} 过载${ov[1]}`;
     return {
       name: entry[0],
       baseCost: entry[1],
@@ -242,6 +252,7 @@ function pickDamageNote(picks: HandCardView[], snapshot: GameSnapshot): string {
 }
 
 export interface HandCardView {
+  entityId?: number;
   cardId: string;
   /** 卡名;三张表都查不到时为 null,渲染时退回 cardId —— 不能假装知道。 */
   name: string | null;
@@ -545,6 +556,7 @@ export function readHand(side: SideState, keep: string[] = [], avoid: string[] =
     // 只用 cardId 的话她会念出「BE_327t(4费)」这种,读的人一头雾水(2026-10-24 实测)。
     const displayName = info?.name ?? (card.name || null);
     out.push({
+      entityId: card.id,
       cardId: card.cardId,
       name: displayName,
       cost: card.cost,
@@ -1326,6 +1338,7 @@ export function aoeCombos(snapshot: GameSnapshot, deckHasDuplicates?: boolean): 
 }
 
 export interface SingleRemoval {
+  entityId?: number;
   name: string;
   cardId: string;
   cost: number;
@@ -1506,7 +1519,7 @@ export function singleRemovals(snapshot: GameSnapshot, deckHasDuplicates?: boole
       });
     }
 
-    if (bestRemoval) out.push(bestRemoval);
+    if (bestRemoval) out.push({ ...(bestRemoval as SingleRemoval), entityId: card.id });
   }
 
   return out.sort((a, b) => (b.cutSafe + b.heal) - (a.cutSafe + a.heal) || a.cost - b.cost);
@@ -2048,9 +2061,17 @@ function briefAdviceBase(snapshot: GameSnapshot, opts: AdviceOptions = {}): Brie
     const verdict = safe
       ? `对面剩 ${remaining} 点场攻,死不了`
       : `${removal.uncertain && cut > 0 ? '最坏情况' : ''}还差 ${Math.max(0, remaining - netDiff)} 点`;
-    // 手里有突袭/冲锋的牌,打出来当回合就能参与解场 —— 这是最容易被漏掉的一手
-    const rush = a.hand.filter((c) => c.playable && /突袭|冲锋/.test(c.note));
-    const rushNote = rush.length ? `;另外手上 ${rush[0].name} 打出来当回合就能补刀` : '';
+    // 手里有突袭/冲锋牌时排除主线已引用的同一实例，并按对手血量区分「解场/控场」与「补刀」
+    const rush = a.hand.filter((c) => {
+      if (!c.playable || !/突袭|冲锋/.test(c.note)) return false;
+      if (removal.usedEntityId !== undefined && c.entityId === removal.usedEntityId) return false;
+      if (removal.usedEntityId === undefined && c.name && removal.text.includes(c.name)) return false;
+      return true;
+    });
+    const highHpFoe = target > 15 || (target - a.lethal.total) >= 12;
+    const rushNote = rush.length
+      ? `;另外手上 ${rush[0].name ?? rush[0].cardId} 打出来当回合${highHpFoe ? '可直接解场/控场' : '就能补刀'}`
+      : '';
     // 得靠硬币才上得去的牌也要说。8 水晶这回合,9 费的尤格-萨隆其实打得出来 ——
     // 只按 mana 算,它整排看着都是打不出的,他会以为这轮只剩挨打的份。
     // 实测 2026-10-24 第 16 回合:手上就那一张,建议一个字没提。
@@ -2188,7 +2209,8 @@ function briefAdviceBase(snapshot: GameSnapshot, opts: AdviceOptions = {}): Brie
         comboActive: snapshot.me.comboActive,
         battlecry: makeBattlecryCtx(snapshot, opts.tracker?.me.hasDuplicates),
       });
-      if (pd && pd.battlecry && pd.minionOnly && !foeHasMinions) return 3.5;
+      if (pd && pd.minionOnly && !foeHasMinions) return 3.5;
+      if (isFoeSummonRiskCard(c)) return 3.2;
       if (/冲锋/.test(c.note)) return 0;
       if (/突袭/.test(c.note)) return foeHasMinions ? 0 : 3;
       // 战吼能确定点杀敌方随从：当回合即时收益高，提权到普通随从前面（群伤留给清场判断）
@@ -2409,17 +2431,28 @@ function briefAdviceBase(snapshot: GameSnapshot, opts: AdviceOptions = {}): Brie
 
     const list = picks.map((c) => `${c.name ?? c.cardId}(${c.cost}费${c.needsCoin ? '·要打硬币' : ''}${plainSpellNote(c) ? '·资源牌' : ''}${c.note ? ` ${c.note}` : ''})`).join('、');
     let spareNote = '';
+    const forgePick = left >= 2
+      ? a.hand.find((c) => c.forge && !c.forged)
+      : undefined;
     if (left > 0) {
       const affordable = sorted.slice(1).filter(
         (c) => c.playable && !c.needsCoin && c.cost <= left && !picks.includes(c),
       );
-      const why = !affordable.length
-        ? '(没有更便宜的了)'
-        : affordable.every((c) => rank(c) >= 3)
-          ? '(剩下的都是留着清场的,不当填充)'
-          : '(手上还有能打的,先打这几张)';
+      const why = forgePick
+        ? `(可先花 2 费锻造 ${forgePick.name ?? forgePick.cardId}${picks.includes(forgePick) ? ' 再打出' : ''})`
+        : !affordable.length
+          ? '(没有更便宜的了)'
+          : affordable.every((c) => rank(c) >= 3)
+            ? '(剩下的都是留着清场的,不当填充)'
+            : '(手上还有能打的,先打这几张)';
       spareNote = `,剩 ${left} 费${why}`;
     }
+    const overloadSum = picks.reduce((sum, c) => sum + overloadOfCard(c), 0);
+    const overloadNote = overloadSum > 0 ? `;注意过载 ${overloadSum} 会锁下回合水晶` : '';
+    const riskCards = picks.filter(isFoeSummonRiskCard);
+    const foeSummonNote = riskCards.length
+      ? `;注意${riskCards.map((c) => c.name ?? c.cardId).join('、')}战吼会为对手铺场/送随从，劣势或无群伤兜底时慎拍，避免送出嘲讽/光环与攻击频率`
+      : '';
     const keepNote = keepNoteText(keepNow);
     const costlyIn = picks.filter((c) => hasCost(c));
     const costlyOut = sorted.filter((c) => hasCost(c) && !picks.includes(c));
@@ -2443,7 +2476,7 @@ function briefAdviceBase(snapshot: GameSnapshot, opts: AdviceOptions = {}): Brie
       : undefined;
     return {
       kind: 'develop',
-      text: `${threatHead(a.threat)},按费打:${list}${spareNote}${keepNote}${wallNote}${costNote}${comboOrderNote}${damageNote}${facePushNote(snapshot)}${sneakyNote(snapshot)}${prepareNote(a.hand, snapshot.me, spent)}。`,
+      text: `${threatHead(a.threat)},按费打:${list}${spareNote}${keepNote}${wallNote}${costNote}${overloadNote}${foeSummonNote}${comboOrderNote}${damageNote}${facePushNote(snapshot)}${sneakyNote(snapshot)}${prepareNote(a.hand, snapshot.me, spent)}。`,
       ...(pick ? { pick } : {}),
     };
   }
@@ -2821,6 +2854,19 @@ function prepareNote(hand: HandCardView[], side: SideState, spent = 0): string {
  * 「摧毁」单独出现不算 —— 酸性沼泽软泥怪是「战吼 摧毁」对手武器,那是好事;
  * 「弃掉抽到的所有随从牌」也不算,那是收益的一部分。
  */
+const FOE_SUMMON_RISK_RE = /(?:填满|铺满)[^。]*(?:对手|敌方)[^。]*(?:面板|战场|随从)|为(?:你的)?对手召唤|使你的对手召唤/;
+
+function isFoeSummonRiskCard(card: HandCardView): boolean {
+  const fullText = (lookupConstructedCard(card.cardId)?.text ?? '').replace(/<[^>]+>/g, '');
+  return FOE_SUMMON_RISK_RE.test(`${card.note} ${fullText}`);
+}
+
+function overloadOfCard(card: HandCardView): number {
+  const fullText = (lookupConstructedCard(card.cardId)?.text ?? '').replace(/<[^>]+>/g, '');
+  const m = /过载[：:\s]*[（(]?(\d+)[）)]?/.exec(`${card.note} ${fullText}`);
+  return m ? Number(m[1]) || 0 : 0;
+}
+
 const COSTLY_NOTE = /抉择|弃手牌|弃\s*\d+\s*张牌|摧毁你的|毁\s*\d+\s*个法力水晶/;
 
 function hasCost(card: HandCardView): boolean {
@@ -3134,6 +3180,7 @@ type RemovalPick = {
   heal: number;
   selfHeroDamage: number;
   uncertain: boolean;
+  usedEntityId?: number;
 };
 
 function pickRemoval(a: Advice): RemovalPick {
@@ -3203,6 +3250,7 @@ function pickRemoval(a: Advice): RemovalPick {
       heal: single.heal,
       selfHeroDamage: 0,
       uncertain: false,
+      ...(single.entityId !== undefined ? { usedEntityId: single.entityId } : {}),
     }
     : null;
 

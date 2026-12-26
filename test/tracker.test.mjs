@@ -316,7 +316,11 @@ test('对手记牌：召唤仪式/克苏恩仪式/咒符/光环不算未触发�
   assert.equal(built.opponent.revealedSecrets.length, 0);
   const modelText = renderTrackerForModel(built);
   assert.match(modelText, /未触发奥秘：1 个/);
-  assert.doesNotMatch(modelText, /召唤仪式|克苏恩仪式|海洋咒符|誓缚光环/);
+  assert.match(modelText, /已挂咒符：海洋咒符\(咒符\)/);
+  assert.match(modelText, /仪式\/目标：.*召唤仪式.*克苏恩仪式/);
+  assert.doesNotMatch(modelText, /未触发奥秘：[^\n]*(召唤仪式|克苏恩仪式|海洋咒符|誓缚光环)/);
+  assert.equal(built.opponent.sigils?.length, 1);
+  assert.equal(built.opponent.objectives?.length, 2);
 
   // 真奥秘触发进墓地 → 进已揭示列表；仪式同时进墓地也不能混进去
   p.feed(l(

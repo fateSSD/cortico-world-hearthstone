@@ -45,7 +45,7 @@ export interface ComposedTurn {
  * 拿不到这个值就说明还在吃上一回合的残值,该再等一批。
  */
 function isActionable(s: GameSnapshot): boolean {
-  if (s.turn === 1) return true;
+  if (s.turn === 1) return s.me.manaMax >= 1 || s.step === 'MAIN_ACTION';
   if (s.me.mana <= 0) return false;
   const expectedMax = Math.min(10, Math.ceil(s.turn / 2));
   return s.me.manaMax >= expectedMax;
@@ -105,10 +105,18 @@ export function settleTurnWatermark(lastAnnounced: number, turn: number): number
 
 /** 这一批该不该开口报回合。 */
 export function shouldAnnounceTurn(
-  s: { turn: number; isMyTurn: boolean; ended: boolean },
+  s: { turn: number; isMyTurn: boolean; ended: boolean; firstPlayerId?: number; step?: string; me?: { manaMax?: number } },
   lastAnnounced: number,
+  localDetectedBy?: 'hand' | 'config' | 'default',
 ): boolean {
-  return !s.ended && s.isMyTurn && s.turn > lastAnnounced;
+  if (s.ended || !s.isMyTurn || s.turn <= lastAnnounced) return false;
+  // 开局防抢发：本地玩家尚未确认前不推 T1；T1 需已确认先手且法力水晶刷新或进入 MAIN_ACTION
+  if (s.turn === 1) {
+    if (localDetectedBy === 'default') return false;
+    if (s.firstPlayerId !== undefined && s.firstPlayerId <= 0) return false;
+    if (s.me && (s.me.manaMax ?? 0) < 1 && s.step !== 'MAIN_ACTION') return false;
+  }
+  return true;
 }
 
 /**

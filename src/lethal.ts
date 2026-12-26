@@ -134,6 +134,7 @@ function makeBattlecryCtx(me: SideState, deckHasDuplicates?: boolean): Battlecry
 export function battlecriesInHand(
   hand: readonly LethalHandCard[],
   ctx: BattlecryContext,
+  myEffectiveHp?: number,
 ): BattlecryCard[] {
   const out: BattlecryCard[] = [];
   for (const card of hand) {
@@ -141,18 +142,25 @@ export function battlecriesInHand(
     if (!isValidHandCost(card)) continue;
     const fx = cardEffects(card.cardId);
     if (fx.battlecry <= 0) continue;
+    if (fx.battlecryTarget === 'self') continue;
     if (battlecryState(fx, ctx) !== 'ready') continue;
     const note = cardNote(card.cardId);
     if (/随机/.test(note)) continue;
     if (new RegExp(`伤害\\s*${fx.battlecry}[^\\s]*随从`).test(note)) continue;
     const dg = card.darkGift ? darkGiftEffects(card.darkGift.cardId, card.darkGift.note) : null;
     const mult = dg?.doubleBattlecry ? 2 : 1;
+    if (fx.battlecryTarget === 'symmetric' && myEffectiveHp !== undefined && fx.selfHeroDamage * mult >= myEffectiveHp) {
+      continue;
+    }
+    const tags: string[] = [];
+    if (mult > 1) tags.push('双倍战吼');
+    if (fx.battlecryTarget === 'symmetric' && fx.selfHeroDamage > 0) tags.push(`自伤${fx.selfHeroDamage * mult}`);
     out.push({
       cardId: card.cardId,
       name: card.name || cardName(card.cardId),
       cost: Math.max(0, card.cost!),
       damage: fx.battlecry * mult,
-      ...(mult > 1 ? { tag: '双倍战吼' } : {}),
+      ...(tags.length ? { tag: tags.join('·') } : {}),
     });
   }
   return out;
@@ -692,21 +700,26 @@ function collectPackItems(
       if (c !== null) {
         if (
           fx.battlecry > 0
+          && fx.battlecryTarget !== 'self'
           && battlecryState(fx, ctx) === 'ready'
           && !/随机/.test(note)
           && !new RegExp(`伤害\\s*${fx.battlecry}[^\\s]*随从`).test(note)
         ) {
           const mult = dg?.doubleBattlecry ? 2 : 1;
-          if (fx.selfHeroDamage > 0 && fx.selfHeroDamage * mult >= myEffHp) {
-            // 自伤烧死自己不算斩杀
+          const selfDmg = fx.selfHeroDamage * mult;
+          if (selfDmg > 0 && selfDmg >= myEffHp) {
+            // 自伤/对称伤烧死自己（含同归于尽）绝不算斩杀
           } else {
             resolvedCost ??= c;
+            const tags: string[] = [];
+            if (mult > 1) tags.push('双倍战吼');
+            if (fx.battlecryTarget === 'symmetric' && selfDmg > 0) tags.push(`自伤${selfDmg}`);
             battlecryItem = {
               cardId: card.cardId,
               name: card.name || cardName(card.cardId),
               cost: c,
               damage: fx.battlecry * mult,
-              ...(mult > 1 ? { tag: '双倍战吼' } : {}),
+              ...(tags.length ? { tag: tags.join('·') } : {}),
             };
           }
         } else if (
@@ -983,15 +996,26 @@ export function planLethal(
     caveats.push('手上有磁力随从可贴给场上机械加攻，但需先过对面嘲讽墙');
   }
 
-  // 战吼与连击提醒
+  // 战吼与连击提醒（排除纯自伤战吼，避免误导为“前提未满足的敌方斩杀”）
   const pendingBattlecries = hand.filter((c) => {
     const fx = cardEffects(c.cardId);
-    if (fx.battlecry <= 0) return false;
+    if (fx.battlecry <= 0 || fx.battlecryTarget === 'self') return false;
     return !usedBattlecries.some((u) => u.cardId === c.cardId)
       && battlecryState(fx, ctx) !== 'ready';
   });
+  const myEffectiveHpNow = Math.max(0, me.health + me.armor);
+  const suicideSymBattlecries = hand.filter((c) => {
+    const fx = cardEffects(c.cardId);
+    if (fx.battlecry <= 0 || fx.battlecryTarget !== 'symmetric') return false;
+    const dg = c.darkGift ? darkGiftEffects(c.darkGift.cardId, c.darkGift.note) : null;
+    const mult = dg?.doubleBattlecry ? 2 : 1;
+    return fx.selfHeroDamage * mult >= myEffectiveHpNow;
+  });
   if (usedBattlecries.length) {
     caveats.push(`战吼已计入 ${battlecryDamage} 点(${usedBattlecries.map((b) => `${b.name}${b.tag ? `[${b.tag}]` : ''} ${b.damage}`).join(' + ')})`);
+  }
+  if (suicideSymBattlecries.length) {
+    caveats.push(`${suicideSymBattlecries.map((c) => `${c.name || cardName(c.cardId)}`).join('、')}为双方受伤战吼，会同时自伤致死/同归于尽，未计入斩杀`);
   }
   if (usedCharges.length) {
     caveats.push(`冲锋已计入 ${chargeDamage} 点(${usedCharges.map((c) => `${c.name} ${c.damage}`).join(' + ')})`);

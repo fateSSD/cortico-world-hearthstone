@@ -10,7 +10,9 @@ import { resolveArenaCard } from './arena.ts';
 import type { DecodedDeck } from './deck-code.ts';
 import { lookupDamageCard } from './damage.ts';
 import { cardCostOf, cardName, cardNote, isLegendary } from './effects.ts';
-import type { GameMeta, TrackerCardEvent, TrackerHandSlot, TrackerRawData, TrackerSecretInfo } from './parser.ts';
+import type {
+  GameMeta, ObjectiveView, QuestView, TrackerCardEvent, TrackerHandSlot, TrackerRawData, TrackerSecretInfo,
+} from './parser.ts';
 import { arenaModeFromMeta } from './progress.ts';
 import { renderMatchupSummary, type ArchetypeMatch } from './archetypes.ts';
 
@@ -73,12 +75,61 @@ export interface TrackerSnapshot {
     graveyardMinions: TallyCardItem[];
     secrets: TrackerSecretInfo[];
     revealedSecrets: TallyCardItem[];
+    quests?: QuestView[];
+    sigils?: ObjectiveView[];
+    objectives?: ObjectiveView[];
     handCards: TrackerHandSlot[];
   };
 }
 
 const VARIANT_PREFIX = /^(?:CORE_|VAN_|VANILLA_|TUTORIAL_)/;
 const bareId = (id: string): string => id.replace(VARIANT_PREFIX, '');
+
+function dedupeEvents(events: readonly TrackerCardEvent[]): TrackerCardEvent[] {
+  const seen = new Set<string>();
+  const out: TrackerCardEvent[] = [];
+  for (const ev of events) {
+    const key = ev.entityId > 0
+      ? `e:${ev.entityId}`
+      : `f:${ev.cardId}|${ev.turn}|${ev.isCreated ? 1 : 0}|${ev.creatorName ?? ''}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(ev);
+  }
+  return out;
+}
+
+function aggregateByName(items: readonly TallyCardItem[]): TallyCardItem[] {
+  const map = new Map<string, TallyCardItem>();
+  for (const item of items) {
+    const key = item.name || item.cardId;
+    const prev = map.get(key);
+    if (prev) {
+      prev.count += item.count;
+    } else {
+      map.set(key, { ...item });
+    }
+  }
+  return [...map.values()].sort((a, b) => a.cost - b.cost || a.name.localeCompare(b.name, 'zh'));
+}
+
+function formatQuestList(quests: readonly QuestView[]): string {
+  return quests.map((q) => {
+    const kindLabel = q.kind === 'side_quest' ? '支线任务' : q.kind === 'questline' ? '任务线' : '任务';
+    const progress = q.total > 0 ? ` ${q.progress}/${q.total}` : '';
+    return `${kindLabel}：${q.name || '未知任务'}${progress}`;
+  }).join('、');
+}
+
+function formatObjectiveList(items: readonly ObjectiveView[], isSigil = false): string {
+  return items.map((o) => {
+    const name = o.name || (isSigil ? '未知咒符' : '未知目标');
+    if (isSigil) return `${name}(咒符${o.countdown !== undefined ? `·倒计时${o.countdown}` : ''})`;
+    if (o.total && o.total > 0) return `${name} ${o.progress ?? 0}/${o.total}`;
+    if (o.countdown !== undefined) return `${name}(倒计时${o.countdown})`;
+    return name;
+  }).join('、');
+}
 
 function tallyEvents(events: readonly TrackerCardEvent[]): TallyCardItem[] {
   const map = new Map<string, TallyCardItem>();
@@ -259,12 +310,12 @@ export function buildTrackerSnapshot(
 
   const initialPlayed = tallyEvents(raw.opponent.playedCards.filter((c) => !c.isCreated));
   const createdPlayed = tallyEvents(raw.opponent.playedCards.filter((c) => c.isCreated));
-  const allFoeRevealed = tallyEvents([
+  const allFoeRevealed = tallyEvents(dedupeEvents([
     ...raw.opponent.playedCards,
     ...raw.opponent.graveyardSpells,
     ...raw.opponent.revealedSecrets,
-  ]);
-  const keyCardsUsed = allFoeRevealed.filter(isKeyCard);
+  ]));
+  const keyCardsUsed = aggregateByName(allFoeRevealed.filter(isKeyCard));
 
   let oppDeckSource: 'imported' | 'none' = 'none';
   let oppDeckName = '';
@@ -335,6 +386,9 @@ export function buildTrackerSnapshot(
       graveyardMinions: tallyEvents(raw.opponent.graveyardMinions),
       secrets: raw.opponent.secrets,
       revealedSecrets: tallyEvents(raw.opponent.revealedSecrets),
+      quests: raw.opponent.quests ?? [],
+      sigils: raw.opponent.sigils ?? [],
+      objectives: raw.opponent.objectives ?? [],
       handCards: raw.opponent.handCards,
     },
   };
@@ -390,6 +444,15 @@ export function renderTrackerForModel(
   if (t.opponent.secrets.length) {
     lines.push(`  未触发奥秘：${t.opponent.secrets.length} 个（${t.opponent.secrets.map((s) => `T${s.enteredTurn}挂`).join('、')}）`);
   }
+  if (t.opponent.quests?.length) {
+    lines.push(`  进行中任务：${formatQuestList(t.opponent.quests)}`);
+  }
+  if (t.opponent.sigils?.length) {
+    lines.push(`  已挂咒符：${formatObjectiveList(t.opponent.sigils, true)}`);
+  }
+  if (t.opponent.objectives?.length) {
+    lines.push(`  仪式/目标：${formatObjectiveList(t.opponent.objectives, false)}`);
+  }
   if (t.opponent.revealedSecrets.length) {
     lines.push(`  已触发奥秘：${t.opponent.revealedSecrets.map((s) => `${s.name}×${s.count}`).join('、')}`);
   }
@@ -441,6 +504,9 @@ export function renderTrackerForPrompt(
 
   const oppBits: string[] = [`手牌 ${t.opponent.handCards.length} 张 / 牌库 ${t.opponent.deckCount} 张`];
   if (t.opponent.secrets.length) oppBits.push(`奥秘 ${t.opponent.secrets.length} 个`);
+  if (t.opponent.quests?.length) oppBits.push(formatQuestList(t.opponent.quests));
+  if (t.opponent.sigils?.length) oppBits.push(`咒符:${formatObjectiveList(t.opponent.sigils, true)}`);
+  if (t.opponent.objectives?.length) oppBits.push(formatObjectiveList(t.opponent.objectives, false));
   const revealed = t.opponent.handCards.filter((h) => h.revealedName).map((h) => `${h.revealedName}[明牌]`);
   if (revealed.length) oppBits.push(`明牌：${revealed.join('、')}`);
   if (t.opponent.keyCardsUsed.length) {
