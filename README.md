@@ -506,7 +506,7 @@ DEEPSEEK_API_KEY
 
 ---
 
-## 九个工具
+## 常用工具
 
 | 工具 | 用途 |
 |---|---|
@@ -515,6 +515,7 @@ DEEPSEEK_API_KEY
 | `hearthstone_draft` | **竞技场选牌**:候选打分、牌组曲线与缺口。候选牌由用户提供 |
 | `hearthstone_recent` | 最近 N 个动作(打牌、攻击、阵亡),按回合标好 |
 | `hearthstone_last_game` | 上一局的复盘:每回合时间线 + 全部动作 |
+| `hearthstone_tracker` | 双边记牌与战绩校准。`action="deck_note"` 只读取本局手选的打法笔记 |
 | `hearthstone_watch` | `quiet` / `normal`,她说「别吵了」时自己切 |
 | `hearthstone_meta` | 竞技场职业打法笔记。先读已有的,没有才联网搜一份存进去 |
 | `hearthstone_plan` | 推演这套牌靠什么赢(模型算,卡表算不出来) |
@@ -522,23 +523,13 @@ DEEPSEEK_API_KEY
 
 ---
 
-## 扩展页:一块面板 + 两组配置
+## 扩展面板与配置
 
-**陪打面板**(默认展开)是日常只用这一个:
+面板默认打开「本局」，根据容器宽度切换宽窗与侧栏。局面、问询、本局参考和双边记牌的用法见[本局与双边记牌](#本局与双边记牌)和[我的卡组与打法笔记](#我的卡组与打法笔记)。
 
-- 一行状态:第几回合、轮到谁
-- 五个数:我 / 对面 / 水晶 / 对面场攻 / 手牌
-- **一个按钮「让她看这回合」** —— 非自动模式(`mode=quiet`)下这就是唯一的问法,不用去聊天框打字
-- 一行建议,按类型上色:危险红、能斩杀绿、按费打蓝
-- 三个开关:她自己会开口、轮到我时提一句、关键节点开口
+即使自动开口设为安静，也可以点「让她看这回合」发起问询。面板通过 `hearthstone.ask` 发送当前局面，构筑对局有已手选笔记时只提示工具可用。「查看局面建议」展示本地判断。开口时机和思路在面板的「设置」里调整，日志路径、我方身份和模型第二意见等选项在扩展配置页。
 
-点按钮做两件事:面板立刻显示机械建议(零延迟),同时推一条 `hearthstone.ask` 给她,她用**回答**的口气说一两句 —— 不是解说口气。这条不受 `quiet` 限制:`quiet` 关的是「她主动开口」,而这是你在问。
-
-**配置页**只剩两组,都是「一次配好」的:接入(`logPath`、`installDir`、`localPlayerId`、核心牌)与高级(残血线、被压场线、轮询间隔、模型第二意见、模型名)。日常开关都在面板上,别再往设置页堆。
-
-面板实现:浏览器 bundle `webui/panel.js` + `webui/panel.css`,由 `package.json` 的 `cortico.webUiClient` / `webUiStyle` 声明,数据面是 `world.webUi().invoke(panel, method, args)`,只有三个方法:`status` / `ask` / `auto`。
-
-> 资源 URL 是 `/assets/extensions/<包>/<版本>/panel.js`,**没有内容 hash**。改了 bundle 要升 `package.json` 的 `version`,否则浏览器按旧 URL 缓存一年,你看到的还是老界面。
+面板资源由 `package.json` 的 `cortico.webUiClient` 和 `cortico.webUiStyle` 声明，与扩展通过 `world.webUi().invoke(panel, method, args)` 通信。宿主按包名和版本加载 `webui/panel.js` 与 `webui/panel.css`，更新后仍显示旧布局时，先核对已安装的版本是否为 2.1.3 或更高版本。
 
 ---
 
