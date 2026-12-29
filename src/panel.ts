@@ -65,6 +65,8 @@ export interface DeckNoteStatus {
 
 export interface PanelTrackerView {
   inGame: boolean;
+  /** 本局水位，不能拿上一次轮询的列表或搜索结果填补新局。 */
+  gameKey?: string;
   hasImportedDeck?: boolean;
   deckSource: 'imported' | 'arena' | 'none';
   deckName: string;
@@ -90,7 +92,7 @@ export interface PanelTrackerView {
     total: number;
     prob: number;
   }[];
-  myRemainingCount: number;
+  myRemainingCount: number | null;
   myRemaining: {
     cardId: string;
     name: string;
@@ -167,6 +169,8 @@ export interface PanelStatus {
   progress?: PanelProgressView;
   /** 记牌器快照。 */
   tracker?: PanelTrackerView;
+  /** 非构筑模式只带卡组目录，不提供上一局记牌。 */
+  library?: Pick<PanelTrackerView, 'savedDecks' | 'deckNote'>;
   /** 对局学习摘要（开关与达标统计；仅传统对战）。 */
   learning?: {
     enabled: boolean;

@@ -4,8 +4,7 @@
  * 契约：默认导出 { panels: { <id>: { mount(ctx) } } }。宿主用 `import()` 装它，
  * `ctx.root` 是唯一的 DOM 挂载点，`ctx.invoke(method, args)` 打到 world 的 webUi().invoke。
  *
- * 设计上只有三件东西：一行状态、一个按钮、一行建议。别往这里加设置项 ——
- * 设置页已经够长了，面板存在的意义就是「一眼看、点一下」。
+ * 各页只挂载一次，布局交给容器查询，轮询只更新发生变化的内容。
  */
 
 const TEXT = {
@@ -23,8 +22,8 @@ const TEXT = {
     foeTurn: '对手回合',
     quietHint: '她只看不说，等你点',
     normalHint: '她自己会开口',
-    me: '我',
-    foe: '对面',
+    me: '我方生命',
+    foe: '对手生命',
     mana: '水晶',
     hand: '手牌',
     deck: '牌库',
@@ -89,21 +88,33 @@ const TEXT = {
     saveArena: '设战绩',
     resetArena: '新开0-0',
     savedOk: '已更新',
-    trackerTitle: '记牌器',
+    title: '炉石陪打', live: '本局', decks: '卡组', review: '复盘', preferences: '设置',
+    trackerTitle: '双边记牌器', manage: '管理代码', stopCode: '停用', removeCode: '删除', confirmCode: '确认删除',
+    remaining: '我方剩余', waiting: '等待对局日志', notLive: '本局已结束', unavailable: '此模式不提供构筑记牌',
+    estimate: '按代码推算', arenaEstimate: '按选牌推算', publicCards: '仅计已见出牌', known: '只列已知牌',
+    countDiff: '张数与日志未对齐', unknown: '等日志确认', noRows: '暂无可核对的牌名',
+    manageHelp: '点卡组启用记牌，再点停用。代码跨局保留，请核对当前套牌。对手代码只用于推算。',
+    rank: '战绩与校准', study: '对局学习', diagnosis: '日志、形象包与反馈', turnStyle: '陪打方式',
+    threat: (n, a) => `对手有 ${n} 个随从，合计 ${a} 点场攻。`,
+    details: '查看局面建议', logWait: '等待对局', oppGuess: '可能是硬币', drawOdds: '下抽概率',
     myTrackerTitle: '我方记牌器',
     library: {
-      title: '我的卡组', add: '登记卡组', edit: '编辑', save: '保存', cancel: '取消',
-      remove: '删除卡组', confirm: '确认删除卡组和笔记', use: '本局参考', stop: '取消参考',
+      title: '我的卡组', add: '登记卡组', edit: '编辑打法', save: '保存笔记', cancel: '撤销修改',
+      remove: '删除', confirm: '确认删除卡组和笔记', use: '设为本局参考', stop: '取消参考',
+      ref: '本局参考', change: '换卡组', manual: '本局手选', model: '模型可按需读取', full: '完整打法与参考设置',
+      preview: '这里只显示已保存的本局手选笔记。陪打时，模型可按需读取这份参考。', empty: '尚未选择本局参考',
+      newGame: '日志无法确认整套牌，每局要手选。', unsaved: '草稿', savedOnly: '保存到本机，不会自动选用或切换记牌器。',
+      stale: '记录已变更，请复制草稿后撤销修改并重试。', unbind: '修改代码会停用此套的记牌和本局参考。',
+      labels: ['起手留牌', '取胜思路', '对局调整'],
       using: '本局参考 · ', noNote: '未写笔记', name: '卡组名称', code: '卡组代码或分享全文',
       notes: '打法笔记', nameHint: '如 节奏法', codeHint: '粘贴一套含代码的游戏分享文本',
       example: '起手留牌 · 找两费随从\n取胜思路 · 靠铺场抢节奏，留直伤收尾\n对局调整 · 遇快攻先解场，打控制分批铺场',
-      help: '开局后点「本局参考」，同步切换记牌器。陪打模型按需读取这一套的笔记。换局或重启后重选。',
-      local: '卡组保存在本机。仅点记牌器标签不会启用笔记。', saved: '已保存', removed: '已删除',
+      saved: '已保存', removed: '已删除',
       retry: '草稿还在，检查后可重试。', limit: '请精简到 1200 字以内', tracker: '切换记牌器',
     },
     oppTrackerTitle: '对手记牌器',
     importDeck: '导代码',
-    clearDeck: '清代码',
+    allRows: n => `展开全部（${n} 项）`, lessRows: '折叠长表',
     deckNamePlaceholder: '可选：给这套牌起个名',
     deckPlaceholder: '粘贴炉石卡组代码(AAE...)或游戏内分享全文',
     doImport: '保存并启用',
@@ -112,21 +123,19 @@ const TEXT = {
     tabOpp: '对手已出',
     tabOppDeck: '对手牌库',
     tabHand: '对手手牌',
-    noDeckHint: '未导入卡组代码（仅显示已见出牌，不编造牌库底）',
-    noOppDeckHint: '未导入对手卡组代码（可粘贴对方代码看剩余牌）',
-    mismatchHint: '已导入卡组与本局职业不符，已忽略',
-    deckPlayed: '已出',
+    noDeckHint: '未启用我方代码',
+    noOppDeckHint: '未启用对手代码，只能核对已出和手牌来源。',
+    mismatchHint: '已忽略与本局不符或无法核对的代码',
     deckEmpty: '牌库空了',
     noMyPlaysYet: '我方暂未出牌',
     noPlaysYet: '对手暂未出牌',
     deleteDeckTitle: '删除此卡组',
     searchOppDeck: '搜卡组',
     searchingOppDeck: '搜索中…',
-    noOppHand: '对手空手或未在对局',
+    noOppHand: '暂无已知手牌来源',
     secretsCount: (n) => `奥秘 ${n} 个`,
     oppCreated: '衍生',
     oppDraw: '抽',
-    oppCoin: '硬币',
     heldTurns: (n) => `留${n}回合`,
     burstBadge: (dmg) => `余直伤 ${dmg}`,
     highlanderReady: '宇宙✓',
@@ -211,16 +220,28 @@ const TEXT = {
     saveArena: 'Set record',
     resetArena: 'New 0-0',
     savedOk: 'Updated',
-    trackerTitle: 'Deck Tracker',
+    title: 'Hearthstone', live: 'Game', decks: 'Decks', review: 'Review', preferences: 'Settings',
+    trackerTitle: 'Deck tracker', manage: 'Manage codes', stopCode: 'Disable', removeCode: 'Delete', confirmCode: 'Confirm delete',
+    remaining: 'My deck', waiting: 'Waiting for a game log', notLive: 'Game over', unavailable: 'No deck tracking in this mode',
+    estimate: 'Estimated from code', arenaEstimate: 'Estimated from picks', publicCards: 'Observed plays only', known: 'Known cards only',
+    countDiff: 'Count differs from log', unknown: 'Waiting for log', noRows: 'No known cards',
+    manageHelp: 'Click a deck to use or disable it. Codes persist across games. Opponent lists are estimates.',
+    rank: 'Rank & calibration', study: 'Learning', diagnosis: 'Log, figure & feedback', turnStyle: 'Commentary',
+    threat: (n, a) => `Enemy minions: ${n} · Board attack: ${a}`,
+    details: 'Board advice', logWait: 'Waiting', oppGuess: 'Possible Coin', drawOdds: 'Next draw',
     myTrackerTitle: 'My Tracker',
     library: {
-      title: 'My decks', add: 'Add deck', edit: 'Edit', save: 'Save', cancel: 'Cancel',
+      title: 'My decks', add: 'Add deck', edit: 'Edit strategy', save: 'Save notes', cancel: 'Discard edits',
+      ref: 'Game notes', change: 'Switch', manual: 'Hand-picked', model: 'Available on request', full: 'Notes & selection',
+      preview: 'Only the saved selection is shown here. The model may request it during play.', empty: 'No notes selected',
+      newGame: 'Select again each game. Logs cannot verify your full deck.', unsaved: 'Draft', savedOnly: 'Saves locally. Game selection and tracking are separate.',
+      stale: 'The deck changed. Copy your draft and discard edits to reload.', unbind: 'Changing the code disables tracking and game notes for this deck.',
+      labels: ['Mulligan', 'Win condition', 'Matchup'],
       remove: 'Delete deck', confirm: 'Confirm delete deck and notes', use: 'Use this game', stop: 'Stop using',
       using: 'In use · ', noNote: 'No notes', name: 'Deck name', code: 'Deck code or export',
       notes: 'Strategy notes', nameHint: 'e.g. Tempo Mage', codeHint: 'Paste one code or game export with a code',
       example: 'Mulligan · Look for a two-drop\nWin condition · Build a board, save burn to finish\nMatchup · Trade vs aggro, stagger threats vs control',
-      help: 'Use this game switches the tracker and makes just that deck’s notes available to the model on request. Select again each game or after restart.',
-      local: 'Stored locally. Tracker tags alone do not enable notes.', saved: 'Saved', removed: 'Deleted',
+      saved: 'Saved', removed: 'Deleted',
       retry: 'Your draft is still here. Check and retry.', limit: 'Shorten to 1200 characters', tracker: 'Switch tracker',
       reasons: {
         '等待构筑对局': 'Waiting for a constructed game', '本局未选择笔记': 'No notes selected this game',
@@ -229,7 +250,7 @@ const TEXT = {
     },
     oppTrackerTitle: 'Opp Tracker',
     importDeck: 'Import code',
-    clearDeck: 'Clear',
+    allRows: n => `Show all (${n})`, lessRows: 'Collapse list',
     deckNamePlaceholder: 'Optional deck name',
     deckPlaceholder: 'Paste Blizzard deckstring (AAE...) or full deck text',
     doImport: 'Save & Use',
@@ -241,7 +262,6 @@ const TEXT = {
     noDeckHint: 'No deck code imported (only known seen cards shown)',
     noOppDeckHint: 'No opponent deck code imported',
     mismatchHint: 'Imported deck class mismatches match, ignored',
-    deckPlayed: 'Played',
     deckEmpty: 'Deck empty',
     noMyPlaysYet: 'No plays yet',
     noPlaysYet: 'No opponent plays yet',
@@ -252,7 +272,6 @@ const TEXT = {
     secretsCount: (n) => `${n} secrets`,
     oppCreated: 'Created',
     oppDraw: 'Draw',
-    oppCoin: 'Coin',
     heldTurns: (n) => `held ${n}T`,
     burstBadge: (dmg) => `${dmg} dmg left`,
     highlanderReady: 'No Dupes',
@@ -329,157 +348,395 @@ function lampsHelp(doc, t) {
   return box;
 }
 
-function createDeckLibrary(ctx, apply) {
+// 山湖和书封取自本次设计稿。仅解析扩展内的固定 SVG，用户数据一律使用 textContent。
+const icons = {
+  star:'M10 3l1.8 6.1L18 11l-6.2 1.9L10 19l-1.9-6.1L2 11l6.1-1.9Z M19 2v5m-2.5-2.5h5M19 16v5m-2.5-2.5h5',
+  mark:'M2.5 13l5.2-8 4.8 7 2.8-4.3 6 9.2H3.5M6.5 20.5h12M16.8 1.5v4M14.8 3.5h4',
+  clock:'M3 11a9 9 0 1 1 2 7M3 5v6h5M12 7v5l3 2',
+  tune:'M3 6h4m5 0h9M3 18h10m5 0h3M7 6a2.5 2.5 0 1 0 5 0 2.5 2.5 0 1 0-5 0M13 18a2.5 2.5 0 1 0 5 0 2.5 2.5 0 1 0-5 0',
+  heart:'M12 21l-8-8.5C-2 5 7 0 12 6.5 17 0 26 5 20 12.5z',
+  armor:'M4 5l8-3 8 3v6q0 7-8 11-8-4-8-11z',
+  mana:'M12 2l8 10-8 10-8-10zM12 2v20M4 12h16',
+  cards:'M8 4h12v16H8z M5 6l-3 1 3 14 5-1',
+  focus:'M20 12a8 8 0 1 1-16 0 8 8 0 1 1 16 0M12 1v5m0 12v5M1 12h5m12 0h5M14 12a2 2 0 1 1-4 0 2 2 0 1 1 4 0',
+  book:'M12 6Q7 3 2 5v14q5-2 10 1 5-3 10-1V5q-5-2-10 1v14',
+  pin:'M6 3h12v18l-6-4-6 4z',
+  plus:'M5 12h14M12 5v14',
+  swap:'M3 8h17l-4-4M21 16H4l4 4',
+  right:'M9 5l7 7-7 7',
+  down:'M5 9l7 7 7-7',
+  check:'M4 13l5 5L20 6',
+  eye:'M1.5 12Q12-4 22.5 12 12 28 1.5 12z M15.5 12a3.5 3.5 0 1 1-7 0 3.5 3.5 0 1 1 7 0',
+  trash:'M3 6h18M9 3h6M6 6l1 15h10l1-15M10 10v7m4-7v7'
+};
+let sceneId = 0;
+function landscape(){
+ const id = 'hs-sky-' + (++sceneId);
+ let r=83;
+ const rnd=()=>((r=r*16807%2147483647)/2147483647);
+ const many=(n,f)=>Array.from({length:n},(_,i)=>f(i)).join('');
+ const trees=(x,y,h)=>`<path transform="translate(${x} ${y}) scale(${h/100})" d="M0 0l-9 24 4-1-12 21 8-3-14 24 10-4-17 29 27-6v16h6V84l24 4-14-27 9 3-13-23 7 2-12-21 4 2Z"/>`;
+ return `<svg aria-hidden="true" class="hs-landscape" viewBox="0 0 960 222" preserveAspectRatio="xMaxYMid slice">
+ <defs>
+ <linearGradient id="${id}" x2="0" y2="1"><stop stop-color="var(--hs-h1)"/><stop offset=".32" stop-color="var(--hs-h2)"/><stop offset=".57" stop-color="var(--hs-h3)"/><stop offset=".76" stop-color="var(--hs-h4)"/><stop offset="1" stop-color="var(--hs-h7)"/></linearGradient>
+ <linearGradient id="${id}w" x2="0" y2="1"><stop stop-color="var(--hs-h3)"/><stop offset="1" stop-color="var(--hs-h7)"/></linearGradient>
+ <radialGradient id="${id}g"><stop stop-color="var(--hs-sun)" stop-opacity=".65"/><stop offset=".55" stop-color="var(--hs-sun)" stop-opacity=".17"/><stop offset="1" stop-color="var(--hs-sun)" stop-opacity="0"/></radialGradient>
+ <linearGradient id="${id}r"><stop stop-color="var(--hs-lav)" stop-opacity="0"/><stop offset="1" stop-color="var(--hs-skytext)"/></linearGradient>
+ </defs>
+ <path fill="url(#${id})" d="M0 0h960v222H0z"/>
+ <circle cx="754" cy="94" r="148" fill="url(#${id}g)"/>
+ <g fill="var(--hs-skytext)">${many(102,()=>`<circle cx="${(rnd()*685+274).toFixed(1)}" cy="${(rnd()*102).toFixed(1)}" r="${(rnd()*.85+.26).toFixed(2)}" opacity="${(.2+rnd()*.8).toFixed(1)}"/>`)}
+ ${[[565,65],[814,31],[663,77],[898,57],[705,23]].map(([x,y])=>`<path transform="translate(${x},${y})" d="M0-6L1-1 5 0 1 1 0 6-1 1-5 0-1-1Z"/>`).join('')}</g>
+ <g stroke="var(--hs-sun)" fill="none"><circle cx="754" cy="94" r="52" opacity=".37" stroke-dasharray="1 4"/><circle cx="754" cy="94" r="70" opacity=".2" stroke-width=".75"/>
+ <path opacity=".3" d="M410 122Q670 -46 894 53M505 107Q731 -10 994 30" stroke-dasharray="3 7"/></g>
+ <circle cx="754" cy="94" r="36" fill="var(--hs-sun)"/><circle cx="754" cy="94" r="32" fill="none" stroke="var(--hs-skytext)" opacity=".52"/>
+ <g fill="var(--hs-skytext)" opacity=".42"><path d="M640 110q83-9 123-4l-63 3 45 1zM778 93l133-5-70 6zM620 97l97-2-22 3zM747 117l126-5-23 4z"/></g>
+ <path d="M515 91L651 7" stroke="url(#${id}r)" stroke-width="1.7" transform="rotate(180 583 49)"/><circle cx="515" cy="91" r="2.3" fill="var(--hs-skytext)"/>
+ <path d="M305 150L507 98 529 104 600 70 655 119 672 110 718 135 743 129 760 134 829 99 843 104 887 73 925 115 970 95V211H349Z" fill="var(--hs-h7)"/>
+ <path d="M600 70l-15 36 18-10 18 17-8-18 42 24zM887 73l-29 33 22-11 8 12 1-14 17 11zM829 99l-46 30 34-11 6 5z" fill="var(--hs-lav)" opacity=".8"/>
+ <path d="M300 172L411 129l55-24 34 9 55-30 57 47 27-18 49 30 35-3 25 7 37-10 48-20 31 5 67-53 40 10v119H400Z" fill="var(--hs-h5)" opacity=".87"/>
+ <path d="M555 84l6 26 51 21zM639 113l4 17 45 13zM931 69l-17 40-23-1-26 16z" fill="var(--hs-h2)"/>
+ <path d="M208 158H960V222H208Z" fill="url(#${id}w)"/>
+ <g fill="var(--hs-sun)" opacity=".8">${many(21,i=>`<rect x="${(756+rnd()*42-24-i).toFixed(1)}" y="${159+i*2.5}" width="${(rnd()*32+9).toFixed(1)}" height="1" rx=".5"/>`)}</g>
+ <g fill="var(--hs-lav)" opacity=".43">${many(43,()=>`<rect x="${(565+rnd()*360).toFixed(1)}" y="${(158+rnd()*62).toFixed(1)}" width="${(rnd()*66+5).toFixed(1)}" height=".9"/>`)}</g>
+ <g fill="var(--hs-h6)"><path d="M0 152L265 111 324 115 380 119 427 94 490 111l82 27 89 16 55 6-85 4-71 13-195 7zM960 92l-63 17-52 30-56 14 67 7 108-3z"/>
+ ${many(64,()=>{const x=805+155*rnd(),h=6+(x-805)*rnd()*.24;return trees(x.toFixed(1),(146-(x-805)*.35-h*.6).toFixed(1),h)})}
+ ${many(44,()=>{const x=420+239*rnd(),h=9+(662-x)*rnd()*.16;return trees(x.toFixed(1),(167-(662-x)*.25-h*.86).toFixed(1),h)})}</g>
+ <g fill="var(--hs-night)"><path d="M0 93L321 131 418 128 447 144 550 165 633 179 673 199 758 222H0zM781 222l67-19 62-28 51-9v56z"/>
+ ${many(51,()=>{const x=849+118*rnd(),h=9+(x-849)*rnd()*.68;return trees(x.toFixed(1),(210-(x-849)*.34-h*.8).toFixed(1),h)})}
+ ${trees(928,77,132)}${trees(952,38,161)}${trees(899,124,88)}
+ ${many(32,()=>{const x=456+198*rnd(),h=17+(655-x)*rnd()*.4;return trees(x.toFixed(1),(199-(655-x)*.26-h*.8).toFixed(1),h)})}
+ <path d="M698 185l25 0-4 4h-16zM711 183v-20l-10 20zM713 169l7 14h-7z"/></g></svg>`;
+}
+function cover(art){
+ const [sky,sun,ridge,near]=[['--hs-h2','--hs-sun','--hs-lilac','--hs-h5'],['--hs-sunset','--hs-sun','--hs-gold','--hs-h5'],['--hs-sea','--hs-sun','--hs-green','--hs-h6'],['--hs-h7','--hs-lav','--hs-lilac','--hs-h6']][art%4];
+ return `<svg class="hs-cover" viewBox="0 0 108 84" preserveAspectRatio="xMidYMid slice" aria-hidden="true"><path fill="var(${sky})" d="M0 0h108v84H0z"/>
+ <g fill="var(${sun})"><circle cx="66" cy="30" r="14"/><path d="M25 13l1 5 6 1-6 1-1 5-1-5-6-1 6-1zM39 9l.8 3 4 1-4 1-.8 3-.8-3-3-1 3-1z"/></g>
+ <path fill="var(${ridge})" d="M0 44l32-15 27 21 30-15 21 8v42H0z"/>
+ <path fill="var(${near})" d="M0 41q33-2 54 18 36-28 55-13v40H0z"/>
+ <path fill="none" stroke="var(${sun})" opacity=".65" stroke-width="1.5" d="M11 60q18-7 48 9 19-15 50-15M32 71h14m15 3h10m-28 5h11"/></svg>`;
+}
+
+function artNode(doc, svg) {
+  const template = doc.createElement('template');
+  template.innerHTML = svg;
+  return template.content.firstElementChild;
+}
+
+function icon(doc, name) {
+  return artNode(doc, `<svg class="hs-icon" aria-hidden="true" viewBox="0 0 24 24"><path d="${icons[name]}"/></svg>`);
+}
+
+function control(doc, cls, title, glyph) {
+  const b = el(doc, 'button', cls, title);
+  b.type = 'button';
+  if (glyph) b.prepend(icon(doc, glyph));
+  return b;
+}
+
+function createDeckLibrary(ctx, invoke, apply, showPage) {
   const doc = ctx.root.ownerDocument;
-  const t = text(ctx.language).library;
-  const root = el(doc, 'details', 'hs-library');
-  root.hidden = true;
-  const summary = el(doc, 'summary');
-  const count = el(doc, 'span', 'hs-library-count');
-  const status = el(doc, 'span', 'hs-library-status');
-  summary.append(el(doc, 'strong', null, t.title), count, status);
-  const body = el(doc, 'div', 'hs-library-body');
-  const list = el(doc, 'div', 'hs-library-list');
-  const msg = el(doc, 'div', 'hs-form-msg');
-  msg.setAttribute('role', 'status');
-  const button = (action, label, style = '') => {
-    const node = el(doc, 'button', `hs-mini-btn ${style}`, label);
-    node.type = 'button';
-    node.dataset.action = action;
-    return node;
+  const words = text(ctx.language);
+  const t = words.library;
+  const box = (cls, content) => el(doc, 'div', cls, content);
+  const button = (action, label, style = 'hs-link', glyph) => {
+    const b = control(doc, style, label, glyph);
+    b.dataset.action = action;
+    return b;
   };
-  const add = button('add', t.add);
-  const editor = el(doc, 'div', 'hs-deck-form hs-library-editor');
-  editor.hidden = true;
-  const field = (label, control) => {
-    const node = el(doc, 'label');
-    node.append(label, control);
-    return node;
+  const root = box('hs-library');
+  const sidebar = box('hs-sidebar');
+  const count = el(doc, 'span', 'hs-badge');
+  const heading = box('hs-between');
+  heading.append(el(doc, 'strong', null, t.title), count);
+  const list = box('hs-library-list');
+  const add = button('add', t.add, 'hs-add', 'plus');
+  const manageCode = button('manage', words.manage, 'hs-link', 'cards');
+  sidebar.append(heading, list, add, box('hs-caption', t.newGame), manageCode);
+
+  const editor = box('hs-library-editor');
+  const editorHead = box('hs-between');
+  const remove = button('delete', t.remove, 'hs-link is-danger', 'trash');
+  const title = el(doc, 'strong');
+  editorHead.append(title, remove);
+  const field = (caption, input) => {
+    const label = el(doc, 'label');
+    label.append(caption, input);
+    return label;
   };
-  const fields = el(doc, 'div', 'hs-library-fields');
   const name = el(doc, 'input', 'hs-input');
   name.placeholder = t.nameHint;
   name.maxLength = 60;
   const code = el(doc, 'textarea', 'hs-input hs-deck-ta');
   code.placeholder = t.codeHint;
-  code.rows = 1;
+  code.rows = 2;
   code.spellcheck = false;
-  fields.append(field(t.name, name), field(t.code, code));
   const note = el(doc, 'textarea', 'hs-input hs-deck-ta');
-  note.rows = 4;
+  note.rows = 6;
   note.placeholder = t.example;
   const meter = el(doc, 'span', 'hs-library-meter');
-  const noteLabel = el(doc, 'span', 'hs-library-label', t.notes);
-  noteLabel.append(meter);
-  const actions = el(doc, 'div', 'hs-form-row');
-  const save = button('save', t.save, 'is-primary');
-  const remove = button('delete', t.remove, 'is-danger');
-  actions.append(save, button('cancel', t.cancel), remove);
-  editor.append(fields, field(noteLabel, note), actions);
-  const footer = el(doc, 'div', 'hs-form-row');
-  footer.append(add, el(doc, 'span', 'hs-form-msg', t.local));
-  body.append(el(doc, 'div', 'hs-form-msg', t.help), list, footer, editor, msg);
-  root.append(summary, body);
+  const caption = el(doc, 'span', 'hs-between', t.notes);
+  caption.append(meter);
+  const tags = box('hs-form-row');
+  for (const label of t.labels) tags.append(button('tag', label, 'hs-tag', 'plus'));
+  const save = button('save', t.save, 'hs-mini-btn is-primary', 'check');
+  const revert = button('cancel', t.cancel);
+  const actions = box('hs-between');
+  actions.append(revert, save);
+  const msg = box('hs-form-msg');
+  msg.setAttribute('role', 'status');
+  const notice = box('hs-caption');
+  const use = button('reference', t.use, 'hs-mini-btn');
+  const selection = box('hs-between hs-ref-action');
+  const selectionInfo = box('hs-caption');
+  selection.append(selectionInfo, use);
+  editor.append(editorHead, field(t.name, name), field(t.code, code), caption, tags, note, notice, actions, msg, selection);
+  note.setAttribute('aria-label', t.notes);
 
-  let draft = null;
+  const preview = box('hs-preview');
+  const previewHead = box('hs-heading', t.model);
+  previewHead.prepend(icon(doc, 'eye'));
+  const previewText = box('hs-preview-text');
+  preview.append(previewHead, previewText, box('hs-caption', t.preview));
+  root.append(sidebar, editor, preview);
+
+  const current = box('hs-reference hs-surface');
+  const refHead = box('hs-between');
+  const refTitle = box('hs-heading', t.ref);
+  refTitle.prepend(icon(doc, 'pin'));
+  const change = button('change', t.change, 'hs-link', 'swap');
+  refHead.append(refTitle, change);
+  const summary = box('hs-ref-summary');
+  const detail = box('hs-ref-detail');
+  const fold = button('expand', t.full, 'hs-link hs-fold', 'down');
+  const refActions = box('hs-between');
+  refActions.append(button('change', t.model, 'hs-link', 'eye'), button('stop', t.stop));
+  const refMsg = box('hs-form-msg');
+  refMsg.setAttribute('role', 'status');
+  current.append(refHead, summary, fold, detail, refActions, refMsg);
+
+  const drafts = new Map();
+  let decks = [];
+  let state = {};
+  let selected;
+  let draft;
   let pending = false;
-  let last = '';
+  let previewKey = '';
+  let bookKey = '';
+  let reading = 0;
+  const dirty = () => draft && (draft.name !== name.value || draft.code !== code.value || draft.note !== note.value);
+  const saved = () => decks.find((d) => d.id === draft?.id);
   const feedback = (message, error = false) => {
-    msg.textContent = message;
-    msg.className = `hs-form-msg ${error ? 'is-err' : 'is-ok'}`;
+    for (const node of [msg, refMsg]) {
+      node.textContent = message;
+      node.className = `hs-form-msg ${error ? 'is-err' : 'is-ok'}`;
+    }
   };
-  const changed = () => {
-    remove.textContent = t.remove;
+  const badge = (label, active) => el(doc, 'span', `hs-badge${active ? ' is-good' : ''}`, label);
+  const coverFor = (deck) => artNode(doc, cover([...(deck.heroClass + deck.name)].reduce((n, c) => n + c.charCodeAt(0), 3)));
+  const reason = () => t.reasons?.[state.reason] || state.reason || t.empty;
+  const header = (deck) => {
+    const row = box('hs-deck-line');
+    const info = box('hs-deck-info');
+    info.append(el(doc, 'strong', null, deckLabel(deck)), badge(deck.heroClass), badge(t.manual, true));
+    row.append(coverFor(deck), info);
+    return row;
+  };
+
+  function renderNote(value) {
+    detail.replaceChildren();
+    previewText.replaceChildren();
+    summary.replaceChildren();
+    const on = Boolean(selected);
+    current.classList.toggle('has-selection', on);
+    fold.hidden = detail.hidden = refActions.hidden = !on;
+    if (!on) {
+      summary.append(box('hs-empty-title', reason()), box('hs-caption', t.newGame),
+        button('add', t.add, 'hs-link', 'plus'));
+      previewText.append(box('hs-empty-title', reason()));
+      return;
+    }
+    summary.append(header(selected), box('hs-caption', t.newGame));
+    previewText.append(header(selected));
+    // 任意文本照原样展示，只为可识别的小标题增加层次。
+    for (const line of value.split('\n')) {
+      const label = t.labels.find((word) => line.startsWith(word) && /^[ ·：:]/.test(line.slice(word.length)));
+      const row = box('hs-note-line');
+      if (label) row.append(el(doc, 'b', null, label), line.slice(label.length).replace(/^[ ·：:]+/, ''));
+      else row.textContent = line;
+      if (label === t.labels[2]) row.classList.add('is-tip');
+      previewText.append(row.cloneNode(true));
+      detail.append(row);
+    }
+  }
+
+  async function previewSaved() {
+    const key = JSON.stringify([state, selected?.revision]);
+    if (previewKey === key) return;
+    previewKey = key;
+    feedback('');
+    current.classList.remove('is-expanded');
+    fold.setAttribute('aria-expanded', 'false');
+    renderNote('…');
+    if (!selected) return;
+    try {
+      const res = await invoke('readDeck', [selected.id]);
+      if (ctx.signal.aborted || key !== previewKey) return;
+      if (!res?.ok || res.revision !== selected.revision) throw new Error(res?.error || t.stale);
+      renderNote(res.note);
+    } catch (err) {
+      if (key !== previewKey) return;
+      renderNote(err.message || words.fail);
+      previewKey = '';
+    }
+  }
+
+  function update() {
+    const record = saved();
+    const stale = draft?.id && draft.revision !== record?.revision;
+    const active = record && record === selected;
     const long = note.value.length > 1200;
-    meter.textContent = `${long ? t.limit + ' · ' : ''}${note.value.length} / 1200`;
+    const edited = dirty();
+    meter.textContent = `${long ? t.limit + ' · ' : edited ? t.unsaved + ' · ' : ''}${note.value.length} / 1200`;
     meter.classList.toggle('is-over', long);
-    save.disabled = long;
-  };
-  const edit = (value) => {
-    draft = value;
-    name.value = value?.name ?? '';
-    code.value = value?.code ?? '';
-    note.value = value?.note ?? '';
-    editor.hidden = !value;
-    footer.hidden = Boolean(value);
-    list.inert = Boolean(value);
-    remove.hidden = !value?.id;
-    changed();
-    if (value) name.focus();
-    else add.focus();
-  };
-  editor.addEventListener('input', changed, { signal: ctx.signal });
-  body.addEventListener('click', async (event) => {
+    save.disabled = !draft || long || !edited || Boolean(stale);
+    revert.disabled = !edited && !stale;
+    remove.hidden = !record;
+    remove.disabled = Boolean(stale);
+    title.textContent = draft?.id ? t.edit : t.add;
+    notice.textContent = stale ? t.stale : (record && (active || record.active) && code.value !== draft.code) ? t.unbind : t.savedOnly;
+    use.textContent = active ? t.stop : t.use;
+    use.hidden = !record || !state.matchKey || !record.hasNote;
+    use.disabled = !active && (edited || Boolean(stale));
+    selectionInfo.textContent = active ? t.manual : !state.matchKey ? reason() : !record?.hasNote ? t.noNote : t.newGame;
+    for (const item of [add, ...list.children]) {
+      const id = item.dataset.id || '';
+      item.setAttribute('aria-pressed', String(draft?.id === id));
+      item.classList.toggle('has-draft', draft?.id === id ? Boolean(edited) : drafts.has(id));
+    }
+  }
+
+  function remember() {
+    if (!draft) return;
+    if (dirty()) drafts.set(draft.id, { base: draft, name: name.value, code: code.value, note: note.value });
+    else drafts.delete(draft.id);
+  }
+
+  async function open(id, focus = false) {
+    const ticket = ++reading;
+    if (id === undefined && draft) return;
+    id ??= selected?.id ?? decks[0]?.id ?? '';
+    const cached = drafts.get(id);
+    try {
+      const base = cached?.base ?? (id ? await invoke('readDeck', [id]) : { id, revision: '', name: '', code: '', note: '' });
+      if (ticket !== reading || ctx.signal.aborted) return;
+      if (id && !base.ok) throw new Error(base.error || words.fail);
+      draft = base;
+      name.value = (cached ?? base).name;
+      code.value = (cached ?? base).code;
+      note.value = (cached ?? base).note;
+      remove.textContent = t.remove;
+      update();
+      if (focus && !root.hidden) name.focus();
+    } catch (err) {
+      feedback(err.message || words.fail, true);
+    }
+  }
+
+  editor.addEventListener('input', () => {
+    feedback('');
+    remove.textContent = t.remove;
+    remember();
+    update();
+  }, { signal: ctx.signal });
+
+  async function click(event) {
     const target = event.target.closest('button[data-action]');
     if (!target || pending || target.disabled) return;
-    const { action, id, match, revision } = target.dataset;
+    const { action, id } = target.dataset;
     feedback('');
-    if (action === 'add') return edit({ id: '', revision: '' });
-    if (action === 'cancel') return edit(null);
+    if (action === 'manage') return showPage('live', 'manage');
+    if (action === 'change') return showPage('decks', selected?.id);
+    if (action === 'expand') {
+      fold.setAttribute('aria-expanded', String(current.classList.toggle('is-expanded')));
+      return;
+    }
+    if (action === 'add') return showPage('decks', '');
+    if (action === 'edit') return open(id);
+    if (action === 'cancel') {
+      drafts.delete(draft.id);
+      return open(saved()?.id ?? '');
+    }
+    if (action === 'tag') {
+      const prefix = note.selectionStart && note.value[note.selectionStart - 1] !== '\n' ? '\n' : '';
+      note.setRangeText(prefix + target.textContent + ' · ', note.selectionStart, note.selectionEnd, 'end');
+      note.focus();
+      note.dispatchEvent(new Event('input', { bubbles: true }));
+      return;
+    }
     if (action === 'delete' && remove.textContent !== t.confirm) {
       remove.textContent = t.confirm;
       return;
     }
+
+    ++reading;
     pending = true;
-    body.inert = true;
+    root.inert = true;
     try {
       let res;
-      if (action === 'edit') res = await ctx.invoke('readDeck', [id]);
-      if (action === 'reference') res = await ctx.invoke('referenceDeck', [id, match, revision]);
-      if (action === 'delete') res = await ctx.invoke('deleteDeck', [draft.id, draft.revision]);
-      if (action === 'save') res = await ctx.invoke('saveDeck', [{
-        id: draft.id, revision: draft.revision, name: name.value, code: code.value, note: note.value,
-      }]);
+      if (action === 'stop' || action === 'reference') {
+        const pick = action === 'stop' || selected === saved() ? null : saved();
+        res = await invoke('referenceDeck', [pick?.id || '', state.matchKey, pick?.revision || '']);
+      } else if (action === 'delete') {
+        res = await invoke('deleteDeck', [draft.id, draft.revision]);
+      } else if (action === 'save') {
+        res = await invoke('saveDeck', [{
+          id: draft.id, revision: draft.revision, name: name.value, code: code.value, note: note.value,
+        }]);
+      }
       if (ctx.signal.aborted) return;
       apply(res);
-      if (!res?.ok) throw new Error(res?.error || text(ctx.language).fail);
-      body.inert = false;
-      if (action === 'edit') edit(res);
+      if (!res?.ok) throw new Error(res?.error || words.fail);
       if (action === 'save' || action === 'delete') {
-        edit(null);
+        drafts.delete(draft.id);
         feedback(action === 'save' ? t.saved : t.removed);
+        await open(action === 'save' ? res.id : decks[0]?.id ?? '');
       }
     } catch (err) {
-      feedback(`${err instanceof Error ? err.message : err} ${draft ? t.retry : ''}`, true);
+      feedback(`${err.message || words.fail} ${dirty() ? t.retry : ''}`, true);
     } finally {
-      body.inert = pending = false;
-    }
-  }, { signal: ctx.signal });
-
-  function render(tr) {
-    root.hidden = !tr?.deckNote;
-    if (root.hidden) return;
-    const decks = tr.savedDecks;
-    const state = tr.deckNote;
-    const sig = JSON.stringify([decks, state]);
-    if (last === sig) return;
-    last = sig;
-    const selected = decks.find((d) => d.id === state.referenceId);
-    count.textContent = String(decks.length);
-    status.textContent = selected ? t.using + deckLabel(selected) : (t.reasons?.[state.reason] || state.reason);
-    status.classList.toggle('is-on', Boolean(selected));
-    list.replaceChildren();
-    for (const d of decks) {
-      const active = d === selected;
-      const display = deckLabel(d);
-      const row = el(doc, 'div', `hs-library-row${active ? ' is-on' : ''}`);
-      const label = el(doc, 'div', 'hs-library-name');
-      label.append(el(doc, 'strong', null, display),
-        el(doc, 'span', null, [d.heroClass, !d.hasNote && t.noNote].filter(Boolean).join(' · ')));
-      const open = button('edit', t.edit);
-      open.dataset.id = d.id;
-      open.setAttribute('aria-label', `${t.edit} ${display}`);
-      row.append(label, open);
-      if (d.hasNote && state.matchKey) {
-        const use = button('reference', active ? t.stop : t.use, active ? '' : 'is-primary');
-        Object.assign(use.dataset, { id: active ? '' : d.id, match: state.matchKey, revision: d.revision });
-        use.setAttribute('aria-label', `${use.textContent} ${display}`);
-        row.append(use);
-      }
-      list.append(row);
+      root.inert = pending = false;
     }
   }
-  return { root, render };
+  for (const section of [root, current]) section.addEventListener('click', click, { signal: ctx.signal });
+
+  function render(book) {
+    manageCode.hidden = !book || book.inGame === undefined;
+    const key = JSON.stringify([book?.savedDecks, book?.deckNote]);
+    if (bookKey === key) {
+      if (!previewKey) void previewSaved();
+      return;
+    }
+    bookKey = key;
+    decks = book?.savedDecks || [];
+    state = book?.deckNote || {};
+    selected = decks.find((d) => d.id === state.referenceId);
+    count.textContent = String(decks.length);
+    list.replaceChildren();
+    for (const d of decks) {
+      const item = button('edit', '', 'hs-library-row');
+      item.dataset.id = d.id;
+      const nameBlock = box('hs-library-name');
+      nameBlock.append(el(doc, 'strong', null, deckLabel(d)),
+        el(doc, 'span', null, [d.heroClass, d === selected && t.ref, !d.hasNote && t.noNote].filter(Boolean).join(' · ')));
+      item.append(coverFor(d), nameBlock, icon(doc, 'right'));
+      list.append(item);
+    }
+    update();
+    void previewSaved();
+    if (!root.hidden && !draft && !pending) void open();
+  }
+  return { root, current, render, open };
 }
 
 function deckLabel(d) {
@@ -489,13 +746,52 @@ function deckLabel(d) {
 function mount(ctx) {
   const doc = ctx.root.ownerDocument;
   const t = text(ctx.language);
+  let previousGame;
+  // 保存等动作可能晚于下一局的轮询返回。保留操作结果，不再展示过期局面。
+  const invoke = async (method, args) => {
+    const game = previousGame;
+    const res = await ctx.invoke(method, args);
+    return res?.status && game !== previousGame ? { ...res, status: undefined } : res;
+  };
   const wrap = el(doc, 'div', 'hs-panel');
   ctx.root.appendChild(wrap);
 
-  const head = el(doc, 'div', 'hs-head');
+  const head = el(doc, 'header', 'hs-head');
+  const mark = el(doc, 'span', 'hs-mark');
+  mark.append(icon(doc, 'mark'));
+  const title = el(doc, 'strong', 'hs-title', t.title);
+  const statusChip = el(doc, 'span', 'hs-chip');
+  const nav = el(doc, 'nav', 'hs-nav');
+  const buttons = {};
+  for (const [key, glyph] of [['live', 'focus'], ['decks', 'book'], ['review', 'clock'], ['preferences', 'tune']]) {
+    const tab = control(doc, 'hs-nav-btn', t[key], glyph);
+    tab.dataset.page = key;
+    tab.addEventListener('click', () => showPage(key), { signal: ctx.signal });
+    buttons[key] = tab;
+    if (key !== 'preferences') nav.append(tab);
+  }
+  head.append(mark, title, statusChip, nav, buttons.preferences);
+  const live = el(doc, 'div', 'hs-page hs-live');
+  const hero = el(doc, 'div', 'hs-hero');
+  const mode = el(doc, 'div', 'hs-mode');
   const headText = el(doc, 'div', 'hs-head-text');
-  const statusChip = el(doc, 'span', 'hs-chip', '—');
-  head.append(headText, statusChip);
+  const turn = el(doc, 'strong');
+  const who = el(doc, 'span');
+  headText.append(turn, who);
+  const threat = el(doc, 'div', 'hs-threat');
+  const threatText = el(doc, 'span');
+  threat.append(icon(doc, 'focus'), threatText);
+  const library = createDeckLibrary(ctx, invoke, (res) => apply(res), showPage);
+  const review = el(doc, 'div', 'hs-page hs-review');
+  const preferences = el(doc, 'div', 'hs-page hs-preferences');
+  const pages = { live, decks: library.root, review, preferences };
+  const banner = el(doc, 'div', 'hs-banner');
+  const brief = el(doc, 'strong');
+  const back = control(doc, 'hs-link', t.live, 'right');
+  back.addEventListener('click', () => showPage('live'), { signal: ctx.signal });
+  banner.append(artNode(doc, landscape()), brief, back);
+  const errorMsg = el(doc, 'div', 'hs-form-msg is-err');
+  errorMsg.setAttribute('role', 'alert');
 
   // 模式与战绩进度条（可折叠校准）
   const progWrap = el(doc, 'div', 'hs-progress');
@@ -559,34 +855,27 @@ function mount(ctx) {
 
   const stats = el(doc, 'div', 'hs-stats');
 
-  const button = el(doc, 'button', 'hs-ask', t.ask);
-  button.type = 'button';
+  const button = control(doc, 'hs-ask', t.ask, 'star');
+  button.disabled = true;
+  const card = el(doc, 'div', 'hs-card');
+  const adviceBox = el(doc, 'details', 'hs-advice');
+  adviceBox.append(el(doc, 'summary', null, t.details), card);
 
-  const card = el(doc, 'div', 'hs-card hs-empty', t.empty);
-
-  const createDeckImporter = (importMethod, clearMethod) => {
+  const createDeckImporter = (importMethod) => {
     const actions = el(doc, 'div', 'hs-tracker-actions');
-    const importBtn = el(doc, 'button', 'hs-mini-btn', t.importDeck);
-    importBtn.type = 'button';
-    const clearBtn = el(doc, 'button', 'hs-mini-btn', t.clearDeck);
-    clearBtn.type = 'button';
-    clearBtn.hidden = true;
-    actions.append(importBtn, clearBtn);
-
+    const importBtn = control(doc, 'hs-mini-btn', t.importDeck);
+    actions.append(importBtn);
     const bar = el(doc, 'div', 'hs-deck-bar');
-    bar.hidden = true;
-
     const form = el(doc, 'div', 'hs-deck-form');
     form.hidden = true;
     const nameInput = el(doc, 'input', 'hs-input');
-    nameInput.type = 'text';
     nameInput.placeholder = t.deckNamePlaceholder;
+    nameInput.maxLength = 60;
     const ta = el(doc, 'textarea', 'hs-input hs-deck-ta');
     ta.rows = 3;
     ta.placeholder = t.deckPlaceholder;
     const btns = el(doc, 'div', 'hs-form-row');
-    const submitBtn = el(doc, 'button', 'hs-mini-btn is-primary', t.doImport);
-    submitBtn.type = 'button';
+    const submitBtn = control(doc, 'hs-mini-btn is-primary', t.doImport);
     const msg = el(doc, 'div', 'hs-form-msg');
     btns.append(submitBtn, msg);
     form.append(nameInput, ta, btns);
@@ -594,13 +883,14 @@ function mount(ctx) {
     importBtn.addEventListener('click', () => {
       form.hidden = !form.hidden;
       msg.textContent = '';
+      if (!form.hidden) nameInput.focus();
     }, { signal: ctx.signal });
 
     submitBtn.addEventListener('click', async () => {
       submitBtn.disabled = true;
       setMsg(msg, '');
       try {
-        const res = await ctx.invoke(importMethod, [ta.value, nameInput.value]);
+        const res = await invoke(importMethod, [ta.value, nameInput.value]);
         apply(res);
         if (res && res.ok === false) {
           setMsg(msg, res.error || t.fail, true);
@@ -616,69 +906,44 @@ function mount(ctx) {
       }
     }, { signal: ctx.signal });
 
-    clearBtn.addEventListener('click', async () => {
-      clearBtn.disabled = true;
-      try {
-        const res = await ctx.invoke(clearMethod, []);
-        if (!res.ok) throw new Error(res.error || t.fail);
-        apply(res);
-      } catch (err) {
-        showError(err);
-      } finally {
-        clearBtn.disabled = false;
-      }
-    }, { signal: ctx.signal });
-
-    return { actions, bar, form, clearBtn };
+    return { actions, bar, form };
   };
 
-  // 双边独立记牌器容器：我方记牌器（含多卡组保存/切换） + 对手记牌器（同样支持导代码/清代码）
-  const trackersGrid = el(doc, 'div', 'hs-trackers');
-
-  const myTrackerBox = el(doc, 'div', 'hs-tracker hs-tracker-me');
-  const myTrackerHead = el(doc, 'div', 'hs-tracker-head');
-  const myTrackerTitle = el(doc, 'span', 'hs-tracker-title', t.myTrackerTitle);
-  const library = createDeckLibrary(ctx, (res) => apply(res));
-  const myDeckBar = el(doc, 'div', 'hs-deck-bar');
-  myTrackerHead.append(myTrackerTitle);
-
-  let activeMyTab = 'rem';
-  const myTabRow = el(doc, 'div', 'hs-tabs');
-  const myTabBtns = {};
-  for (const [k, label] of [['rem', t.tabMy], ['played', t.tabMyPlayed]]) {
-    const b = el(doc, 'button', `hs-tab${k === activeMyTab ? ' is-on' : ''}`, label);
-    b.type = 'button';
-    b.addEventListener('click', () => {
-      activeMyTab = k;
-      for (const [key, node] of Object.entries(myTabBtns)) {
-        node.classList.toggle('is-on', key === activeMyTab);
-      }
-      if (latestTracker) renderMyTrackerBody(latestTracker, true);
-    }, { signal: ctx.signal });
-    myTabBtns[k] = b;
-    myTabRow.append(b);
-  }
-  const myTrackerList = el(doc, 'div', 'hs-tracker-list');
-  myTrackerBox.append(myTrackerHead, myDeckBar, myTabRow, myTrackerList);
-
-  const oppTrackerBox = el(doc, 'div', 'hs-tracker hs-tracker-opp');
-  const oppTrackerHead = el(doc, 'div', 'hs-tracker-head');
-  const oppTrackerTitle = el(doc, 'span', 'hs-tracker-title', t.oppTrackerTitle);
-  const oppDeckUi = createDeckImporter('importOppDeck', 'clearOppDeck');
-  const searchOppBtn = el(doc, 'button', 'hs-mini-btn', t.searchOppDeck);
-  searchOppBtn.type = 'button';
+  // 两个首屏入口直接打开同一份牌表，分页和代码管理共用本局快照。
+  const trackersGrid = el(doc, 'section', 'hs-trackers hs-surface');
+  const trackerHead = el(doc, 'div', 'hs-between');
+  const trackerTitle = el(doc, 'div', 'hs-heading', t.trackerTitle);
+  trackerTitle.prepend(icon(doc, 'cards'));
+  const manage = control(doc, 'hs-link', t.manage);
+  trackerHead.append(trackerTitle, manage);
+  const codes = el(doc, 'div', 'hs-codes');
+  const myDeckUi = createDeckImporter('importDeck');
+  const oppDeckUi = createDeckImporter('importOppDeck');
+  const searchOppBtn = control(doc, 'hs-mini-btn', t.searchOppDeck);
   oppDeckUi.actions.prepend(searchOppBtn);
-  oppTrackerHead.append(oppTrackerTitle, oppDeckUi.actions);
-
+  function codeSection(title, ui) {
+    const row = el(doc, 'div', 'hs-between');
+    row.append(el(doc, 'strong', null, title), ui.actions);
+    codes.append(row, ui.bar, ui.form);
+  }
+  codes.append(el(doc, 'div', 'hs-caption', t.manageHelp));
+  codeSection(t.myTrackerTitle, myDeckUi);
+  codeSection(t.oppTrackerTitle, oppDeckUi);
+  const setManage = (open) => {
+    codes.hidden = !open;
+    manage.setAttribute('aria-expanded', String(open));
+  };
+  setManage(false);
+  manage.addEventListener('click', () => setManage(codes.hidden), { signal: ctx.signal });
   const oppSearchMsg = el(doc, 'div', 'hs-form-msg');
   oppSearchMsg.hidden = true;
   searchOppBtn.addEventListener('click', async () => {
     if (searchOppBtn.disabled) return;
-    searchOppBtn.disabled = true;
+    searching = searchOppBtn.disabled = true;
     searchOppBtn.textContent = t.searchingOppDeck;
     oppSearchMsg.hidden = true;
     try {
-      const res = await ctx.invoke('searchOppDeck', []);
+      const res = await invoke('searchOppDeck', []);
       apply(res);
       if (res && res.ok === false) {
         oppSearchMsg.hidden = false;
@@ -693,34 +958,57 @@ function mount(ctx) {
       setMsg(oppSearchMsg, err instanceof Error ? err.message : String(err), true);
     } finally {
       searchOppBtn.textContent = t.searchOppDeck;
-      searchOppBtn.disabled = false;
+      searching = false;
+      searchOppBtn.disabled = !latestTracker?.inGame || !latestTracker.oppClass;
     }
   }, { signal: ctx.signal });
 
+  codes.append(oppSearchMsg);
+
+  const sides = el(doc, 'div', 'hs-sides');
+  const myCount = el(doc, 'strong');
+  const oppCount = el(doc, 'strong');
+  const trackerDetail = el(doc, 'div', 'hs-tracker');
+  const tabs = el(doc, 'div', 'hs-tabs');
+  const trackerInfo = el(doc, 'div', 'hs-tracker-title');
+  const trackerList = el(doc, 'div', 'hs-tracker-list');
+  trackerList.tabIndex = 0;
+  const expandList = control(doc, 'hs-link hs-more', '');
+  const expanded = new Set();
+  expandList.addEventListener('click', () => {
+    if (expanded.has(activeTab)) expanded.delete(activeTab);
+    else expanded.add(activeTab);
+    renderCards();
+  }, { signal: ctx.signal });
   const matchupRow = el(doc, 'div', 'hs-tracker-matchup');
-  matchupRow.hidden = true;
-
-  let activeOppTab = 'opp';
-  const oppTabRow = el(doc, 'div', 'hs-tabs');
-  const oppTabBtns = {};
-  for (const [k, label] of [['opp', t.tabOpp], ['deck', t.tabOppDeck], ['hand', t.tabHand]]) {
-    const b = el(doc, 'button', `hs-tab${k === activeOppTab ? ' is-on' : ''}`, label);
-    b.type = 'button';
-    b.addEventListener('click', () => {
-      activeOppTab = k;
-      for (const [key, node] of Object.entries(oppTabBtns)) {
-        node.classList.toggle('is-on', key === activeOppTab);
-      }
-      if (latestTracker) renderOppTrackerBody(latestTracker, true);
+  const trackerHint = el(doc, 'div', 'hs-tr-hint');
+  const groups = { me: ['rem', 'played'], foe: ['opp', 'deck', 'hand'] };
+  const tabLabels = { rem: t.tabMy, played: t.tabMyPlayed, opp: t.tabOpp, deck: t.tabOppDeck, hand: t.tabHand };
+  let activeTab = 'rem';
+  let trackerSig = '';
+  for (const [side, keys] of Object.entries(groups)) {
+    const mine = side === 'me';
+    const sideBtn = control(doc, 'hs-side', mine ? t.remaining : t.tabOpp);
+    sideBtn.append(mine ? myCount : oppCount, icon(doc, 'down'));
+    sideBtn.dataset.side = side;
+    sideBtn.addEventListener('click', () => {
+      setManage(false);
+      activeTab = activeTab === keys[0] ? '' : keys[0];
+      renderCards();
     }, { signal: ctx.signal });
-    oppTabBtns[k] = b;
-    oppTabRow.append(b);
+    sides.append(sideBtn);
+    for (const key of keys) {
+      const b = control(doc, 'hs-tab', tabLabels[key]);
+      b.dataset.tab = key;
+      b.addEventListener('click', () => {
+        activeTab = key;
+        renderCards();
+      }, { signal: ctx.signal });
+      tabs.append(b);
+    }
   }
-  const oppTrackerList = el(doc, 'div', 'hs-tracker-list');
-  oppTrackerBox.append(oppTrackerHead, oppSearchMsg, oppDeckUi.bar, oppDeckUi.form, matchupRow, oppTabRow, oppTrackerList);
-
-  trackersGrid.append(myTrackerBox, oppTrackerBox);
-
+  trackerDetail.append(tabs, trackerInfo, trackerList, expandList, matchupRow);
+  trackersGrid.append(trackerHead, sides, trackerHint, codes, trackerDetail);
   const switches = el(doc, 'div', 'hs-switches');
 
   // 对局学习：可见开关 + 查看依据 + 二次确认清空（仅传统对战本地保存）。
@@ -767,7 +1055,7 @@ function mount(ctx) {
     figureBtn.disabled = true;
     figureBtn.textContent = t.figInstalling;
     try {
-      apply(await ctx.invoke('figure'));
+      apply(await invoke('figure', []));
     } catch (err) {
       showError(err);
       figureBtn.textContent = t.figReinstall;
@@ -789,7 +1077,7 @@ function mount(ctx) {
     const ok = await copyText(doc, '6316@qq.com');
     feedback.textContent = ok ? t.feedbackCopied : t.feedbackFail;
     feedback.disabled = true;
-    setTimeout(() => {
+    ctx.timeout(() => {
       feedback.textContent = t.feedback;
       feedback.disabled = false;
     }, 2200);
@@ -804,7 +1092,7 @@ function mount(ctx) {
     const ok = await copyText(doc, '284525159');
     group.textContent = ok ? t.qqGroupCopied : t.qqGroupFail;
     group.disabled = true;
-    setTimeout(() => {
+    ctx.timeout(() => {
       group.textContent = t.qqGroup;
       group.disabled = false;
     }, 2200);
@@ -815,7 +1103,7 @@ function mount(ctx) {
     if (selfPlayBtn.disabled) return;
     selfPlayBtn.disabled = true;
     try {
-      const res = await ctx.invoke('selfplay');
+      const res = await invoke('selfplay', []);
       if (res && res.ok === false) {
         selfPlayNote.textContent = res.message || t.selfPlayBgNote;
         selfPlayNote.classList.add('is-bad');
@@ -829,7 +1117,7 @@ function mount(ctx) {
     }
     // 5 秒后恢复原样 —— 提示留在那儿会变成一块「已经叫过了」的死状态，
     // 下一局他想再叫一次时会以为按钮坏了。
-    setTimeout(() => {
+    ctx.timeout(() => {
       selfPlayBtn.disabled = latestGameMode === 'battlegrounds' || latestGameMode === 'unsupported';
       selfPlayNote.textContent = latestGameMode === 'battlegrounds' ? t.selfPlayBgNote : t.selfPlayNote;
       selfPlayNote.classList.remove('is-ok', 'is-bad');
@@ -839,14 +1127,52 @@ function mount(ctx) {
   /* 灯说明放在最底下 —— 用户是「看到灰点、滚下来找答案」才需要它。 */
   const helpBox = lampsHelp(doc, t);
 
-  wrap.append(head, progWrap, stats, button, card, library.root, trackersGrid, voiceRow, switches, learningRow, selfPlayRow, figureRow, thoughtsRow, helpBox, footer);
+  const askRow = el(doc, 'div', 'hs-ask-row');
+  askRow.append(threat, button);
+  const split = el(doc, 'div', 'hs-split');
+  split.append(library.current, trackersGrid);
+  hero.append(artNode(doc, landscape()), mode, headText, stats);
+  live.append(hero, askRow, split, adviceBox);
+  const section = (label, ...nodes) => {
+    const node = el(doc, 'section', 'hs-surface');
+    node.append(el(doc, 'div', 'hs-heading', label), ...nodes);
+    return node;
+  };
+  const evidence = el(doc, 'div', 'hs-evidence');
+  const rank = section(t.rank, progWrap);
+  const study = section(t.study, learningRow, evidence);
+  review.append(rank, study, thoughtsRow);
+  const logNote = el(doc, 'div', 'hs-caption');
+  preferences.append(section(t.turnStyle, voiceRow, switches, selfPlayRow),
+    section(t.diagnosis, logNote, figureRow, helpBox, footer));
+  wrap.append(head, errorMsg, banner, ...Object.values(pages));
+  const focusByPage = new Map();
+  for (const [key, page] of Object.entries(pages)) {
+    page.addEventListener('focusin', (event) => {
+      if (event.target.matches('input,textarea,select,[data-tab],.hs-side,.hs-more,.hs-tracker-list')) focusByPage.set(key, event.target);
+    }, { signal: ctx.signal });
+  }
+  function showPage(key, target) {
+    for (const [id, page] of Object.entries(pages)) {
+      page.hidden = id !== key;
+      buttons[id].setAttribute('aria-pressed', String(id === key));
+    }
+    banner.hidden = key === 'live';
+    if (key === 'decks') void library.open(target, target === '');
+    if (key === 'live' && target === 'manage') {
+      setManage(true);
+      manage.focus();
+    } else if (target === undefined) {
+      focusByPage.get(key)?.focus({ preventScroll: true });
+    }
+  }
+  showPage('live');
 
   let busy = false;
   let lastKey = '';
   let latestGameMode = 'idle';
   let latestTracker = null;
-  let myTrackerSig = '';
-  let oppTrackerSig = '';
+  let searching = false;
   let myDeckBarSig = '';
   let oppDeckBarSig = '';
 
@@ -859,7 +1185,7 @@ function mount(ctx) {
     rankBtn.disabled = true;
     setMsg(calMsg, '');
     try {
-      const res = await ctx.invoke('setRank', [rankFmt.value, rankInput.value]);
+      const res = await invoke('setRank', [rankFmt.value, rankInput.value]);
       apply(res);
       if (res && res.ok === false) setMsg(calMsg, res.error || t.fail, true);
       else setMsg(calMsg, t.savedOk);
@@ -874,7 +1200,7 @@ function mount(ctx) {
     arenaSaveBtn.disabled = true;
     setMsg(calMsg, '');
     try {
-      const res = await ctx.invoke('setArena', [Number(arenaWins.value) || 0, Number(arenaLosses.value) || 0, arenaModeSel.value]);
+      const res = await invoke('setArena', [Number(arenaWins.value) || 0, Number(arenaLosses.value) || 0, arenaModeSel.value]);
       apply(res);
       setMsg(calMsg, t.savedOk);
     } catch (err) {
@@ -888,7 +1214,7 @@ function mount(ctx) {
     arenaResetBtn.disabled = true;
     setMsg(calMsg, '');
     try {
-      const res = await ctx.invoke('resetArena', [arenaModeSel.value]);
+      const res = await invoke('resetArena', [arenaModeSel.value]);
       arenaWins.value = '0';
       arenaLosses.value = '0';
       apply(res);
@@ -904,17 +1230,26 @@ function mount(ctx) {
     statusChip.dataset.state = state;
   };
 
-  const cell = (label, value, tone) => {
+  const cell = (label, value, glyph, armor) => {
     const box = el(doc, 'div', 'hs-cell');
-    box.append(el(doc, 'span', 'hs-cell-label', label), el(doc, 'span', `hs-cell-value${tone ? ` hs-${tone}` : ''}`, value));
+    const stat = el(doc, 'span', 'hs-cell-value', value);
+    if (glyph) stat.prepend(icon(doc, glyph));
+    if (armor) {
+      const shield = el(doc, 'small', null, armor);
+      shield.prepend(icon(doc, 'armor'));
+      stat.append(shield);
+    }
+    box.append(el(doc, 'span', 'hs-cell-label', label), stat);
     return box;
   };
 
   const renderStats = (status) => {
     stats.replaceChildren();
+    stats.classList.toggle('is-bg', Boolean(status.bg));
+    threat.hidden = !status.foe;
     if (status.bg) {
       const bg = status.bg;
-      const hpText = bg.armor ? `${bg.hp}+${bg.armor}` : String(bg.hp);
+      const hpText = bg.phase === 'HERO_SELECT' && !bg.hp ? '—' : bg.armor ? `${bg.hp}+${bg.armor}` : String(bg.hp);
       stats.append(
         cell(bg.heroName || t.bgHero, hpText),
         cell(t.bgTier, `${bg.tier}本 (${bg.upgradeCost}币)`),
@@ -936,51 +1271,51 @@ function mount(ctx) {
       return;
     }
     if (!status.me || !status.foe) {
-      stats.append(el(doc, 'div', 'hs-note', status.note || t.noGame));
+      stats.append(el(doc, 'div', 'hs-note', status.gameMode === 'unsupported' ? t.unavailable : t.noGame));
       return;
     }
     const me = status.me;
     const foe = status.foe;
+    threatText.textContent = t.threat(foe.minions, foe.boardAttack);
+    threat.classList.toggle('is-danger', foe.boardAttack >= me.hp + me.armor);
     stats.append(
-      cell(t.me, me.armor ? `${me.hp}+${me.armor}` : String(me.hp)),
-      cell(t.foe, foe.armor ? `${foe.hp}+${foe.armor}` : String(foe.hp)),
-      cell(t.mana, `${me.mana}/${me.manaMax}`),
-      cell(t.board, String(foe.boardAttack), foe.boardAttack >= me.hp + me.armor ? 'danger' : ''),
-      cell(t.hand, String(me.hand)),
+      cell(t.me, me.hp, 'heart', me.armor),
+      cell(t.foe, foe.hp, 'heart', foe.armor),
+      cell(t.mana, `${me.mana}/${me.manaMax}`, 'mana'),
+      cell(t.hand, me.hand, 'cards'),
     );
   };
 
   const renderHead = (status) => {
-    if (status.bg) {
-      headText.textContent = status.ended
-        ? `${t.turn(status.bg.turn)} · ${t.ended}`
-        : `酒馆战棋 · ${t.turn(status.bg.turn)} · ${status.bg.phaseZh}`;
-      chip(status.ended ? 'off' : status.bg.phase === 'RECRUIT' ? 'on' : 'idle');
-      return;
-    }
-    if (status.turn === null) {
-      headText.textContent = status.phase === 'no-log' ? t.noLog : t.watch;
-      chip('off');
-      return;
-    }
-    const who = status.ended ? t.ended : status.myTurn ? t.myTurn : t.foeTurn;
-    headText.textContent = `${t.turn(status.turn)} · ${who}`;
-    chip(status.ended ? 'off' : status.myTurn ? 'on' : 'idle');
+    const active = status.turn !== null;
+    const vs = status.me?.cls && status.foe?.cls ? [status.me.cls, status.foe.cls].join('  /  ') : '';
+    const label = status.modeLabel || (active ? t.live : t.logWait);
+    mode.textContent = [label, vs].filter(Boolean).join('　·　');
+    turn.textContent = active ? t.turn(status.turn)
+      : status.gameMode === 'unsupported' ? label : status.phase === 'no-log' ? t.noLog : t.noGame;
+    who.textContent = !active ? '' : status.ended ? t.ended : status.bg?.phaseZh || (status.myTurn ? t.myTurn : t.foeTurn);
+    chip(!active || status.ended ? 'off' : status.myTurn ? 'on' : 'idle');
+    statusChip.textContent = label;
+    brief.textContent = [turn.textContent, who.textContent, status.me && t.mana + ' ' + status.me.mana + ' / ' + status.me.manaMax].filter(Boolean).join('  ·  ');
+    logNote.textContent = status.note || label;
   };
 
+  let switchSig = '';
   const renderSwitches = (auto) => {
+    const sig = JSON.stringify(auto);
+    if (sig === switchSig) return;
+    switchSig = sig;
     switches.replaceChildren();
     const row = (key, label, value, kind) => {
       const item = el(doc, 'label', 'hs-switch');
       const input = el(doc, 'input');
       input.type = 'checkbox';
       input.checked = Boolean(value);
-      input.disabled = busy;
       input.addEventListener('change', async () => {
         const next = input.checked;
         input.disabled = true;
         try {
-          const payload = await ctx.invoke('auto', [key, next]);
+          const payload = await invoke('auto', [key, next]);
           apply(payload);
         } catch (err) {
           input.checked = !next;
@@ -1059,7 +1394,7 @@ function mount(ctx) {
       b.addEventListener('click', async () => {
         b.disabled = true;
         try {
-          apply(await ctx.invoke('voice', [key]));
+          apply(await invoke('voice', [key]));
         } catch (err) {
           showError(err);
           b.disabled = false;
@@ -1078,6 +1413,7 @@ function mount(ctx) {
   };
 
   const renderAdvice = (advice) => {
+    adviceBox.hidden = !advice;
     if (!advice) {
       card.className = 'hs-card hs-empty';
       card.textContent = t.empty;
@@ -1104,100 +1440,102 @@ function mount(ctx) {
     }
   };
 
-  const rowNode = (docRef, cost, name, right, extraCls) => {
-    const r = el(docRef, 'div', `hs-tr-row${extraCls ? ` ${extraCls}` : ''}`);
-    if (cost !== null) r.append(el(docRef, 'span', 'hs-tr-cost', String(cost)));
-    r.append(el(docRef, 'span', 'hs-tr-name', name));
-    if (right) r.append(el(docRef, 'span', 'hs-tr-right', right));
+  const rowNode = (cost, name, right, extraCls) => {
+    const r = el(doc, 'div', `hs-tr-row${extraCls ? ` ${extraCls}` : ''}`);
+    if (cost !== null && cost !== undefined) r.append(el(doc, 'span', 'hs-tr-cost', String(cost)));
+    r.append(el(doc, 'span', 'hs-tr-name', name), el(doc, 'span', 'hs-tr-right', right));
     return r;
   };
 
-  const renderMyTrackerBody = (tr, force = false) => {
-    const sig = `${activeMyTab}|${tr.deckSource}|${tr.deckMismatch}|${JSON.stringify(tr.myRemaining)}|${JSON.stringify(tr.myPlayed)}`;
-    if (!force && sig === myTrackerSig) return;
-    myTrackerSig = sig;
-    myTrackerList.replaceChildren();
-
-    if (activeMyTab === 'played') {
-      if (!tr.myPlayed || !tr.myPlayed.length) {
-        myTrackerList.append(el(doc, 'div', 'hs-tr-hint', t.noMyPlaysYet));
-        return;
-      }
-      for (const p of tr.myPlayed) {
-        myTrackerList.append(rowNode(doc, p.cost, p.name, `${t.deckPlayed}×${p.count}`));
-      }
+  function renderCards() {
+    const tr = latestTracker;
+    const open = Boolean(activeTab && tr?.inGame);
+    trackerDetail.hidden = !open;
+    const mine = groups.me.includes(activeTab);
+    const side = mine ? 'me' : 'foe';
+    for (const b of sides.children) {
+      const on = open && b.dataset.side === side;
+      b.disabled = !tr?.inGame;
+      b.setAttribute('aria-expanded', String(on));
+    }
+    if (!open) {
+      trackerSig = '';
+      trackerInfo.textContent = matchupRow.textContent = '';
+      trackerList.replaceChildren();
       return;
     }
-
-    if (tr.deckSource === 'none') {
-      myTrackerList.append(el(doc, 'div', 'hs-tr-hint', tr.deckMismatch ? t.mismatchHint : t.noDeckHint));
-      for (const p of tr.myPlayed || []) {
-        myTrackerList.append(rowNode(doc, p.cost, p.name, `${t.deckPlayed}×${p.count}`));
+    for (const tab of tabs.children) {
+      tab.hidden = !groups[side].includes(tab.dataset.tab);
+      tab.setAttribute('aria-pressed', String(activeTab === tab.dataset.tab));
+    }
+    trackerList.setAttribute('aria-label', tabLabels[activeTab]);
+    matchupRow.hidden = mine || !tr.matchupBrief;
+    matchupRow.textContent = mine ? '' : (tr.matchupBrief || '');
+    const remaining = activeTab === 'rem' || activeTab === 'deck';
+    const hand = activeTab === 'hand';
+    const rows = (remaining ? mine ? tr.myRemaining : tr.oppRemaining : hand ? tr.oppHand : mine ? tr.myPlayed : tr.oppPlayed) || [];
+    const source = mine ? tr.deckSource : tr.oppDeckSource;
+    const mismatch = mine ? tr.deckMismatch : tr.oppDeckMismatch;
+    const total = mine ? tr.myRemainingCount : tr.oppDeckCount;
+    const full = expanded.has(activeTab);
+    expandList.hidden = rows.length <= 6 || (remaining && !(total > 0));
+    expandList.textContent = full ? t.lessRows : t.allRows(rows.length);
+    expandList.setAttribute('aria-expanded', String(full));
+    trackerList.classList.toggle('is-full', full);
+    const tags = [];
+    if (remaining) {
+      if (total == null) {
+        tags.push(t.unknown);
+      } else if (source === 'none' || !source) {
+        tags.push(mismatch ? t.mismatchHint : mine ? t.noDeckHint : t.noOppDeckHint);
+        if (rows.length) tags.push(t.known);
+      } else {
+        tags.push(mine ? tr.deckName : tr.oppDeckName, source === 'arena' ? t.arenaEstimate : t.estimate);
+        if (mine && tr.remainingBurstDamage > 0) tags.push(t.burstBadge(tr.remainingBurstDamage));
+        if (mine && tr.hasDuplicates === false) tags.push(t.highlanderReady);
       }
+    } else if (!hand) tags.push(t.publicCards);
+    if (!mine) {
+      tags.push(`${t.hand} ${tr.oppHandCount || '—'} / ${t.deck} ${tr.oppDeckCount ?? '—'}`);
+      if (tr.oppSecrets > 0) tags.push(t.secretsCount(tr.oppSecrets));
+    }
+    const differs = remaining && source !== 'none' && total != null && rows.reduce((sum, row) => sum + row.left, 0) !== total;
+    if (differs) tags.push(t.countDiff);
+    trackerInfo.textContent = tags.filter(Boolean).join(' · ');
+    const sig = JSON.stringify([tr.gameKey, activeTab, rows, total, differs]);
+    if (sig === trackerSig) return;
+    const scroll = trackerList.dataset.view === activeTab ? trackerList.scrollTop : 0;
+    trackerList.dataset.view = activeTab;
+    trackerSig = sig;
+    trackerList.replaceChildren();
+    if (!rows.length || (remaining && !(total > 0))) {
+      const hint = remaining ? total === 0 ? t.deckEmpty : t.noRows : hand ? t.noOppHand : mine ? t.noMyPlaysYet : t.noPlaysYet;
+      trackerList.append(el(doc, 'div', 'hs-tr-hint', hint));
       return;
     }
-    if (!tr.myRemaining || !tr.myRemaining.length) {
-      myTrackerList.append(el(doc, 'div', 'hs-tr-hint', t.deckEmpty));
-      return;
-    }
-    for (const c of tr.myRemaining) {
-      const probText = c.prob > 0 ? ` ${Math.round(c.prob * 100)}%` : '';
-      const right = `×${c.left}${probText}`;
-      const label = c.extraCreated ? `${c.name} [洗]` : c.name;
-      myTrackerList.append(rowNode(doc, c.cost, label, right));
-    }
-  };
-
-  const renderOppTrackerBody = (tr, force = false) => {
-    const sig = `${activeOppTab}|${tr.oppDeckSource}|${tr.oppDeckMismatch}|${tr.oppSecrets}|${JSON.stringify(tr.oppRemaining)}|${JSON.stringify(tr.oppPlayed)}|${JSON.stringify(tr.oppHand)}`;
-    if (!force && sig === oppTrackerSig) return;
-    oppTrackerSig = sig;
-    oppTrackerList.replaceChildren();
-
-    if (activeOppTab === 'deck') {
-      if (tr.oppDeckSource !== 'imported') {
-        oppTrackerList.append(el(doc, 'div', 'hs-tr-hint', tr.oppDeckMismatch ? t.mismatchHint : t.noOppDeckHint));
-        return;
+    for (const p of rows) {
+      if (hand) {
+        // 暗牌只有槽位、来源和滞留。推断的硬币不能标成明牌。
+        const sourceText = p.created ? t.oppCreated + (p.creatorName ? ` (${p.creatorName})` : '') : t.oppDraw;
+        const label = p.revealedName ? `${p.revealedName} [明牌]` : p.isCoin ? t.oppGuess : `T${p.enteredTurn} ${sourceText}`;
+        trackerList.append(rowNode(null, `#${p.slot} ${label}`, t.heldTurns(p.age)));
+      } else if (remaining) {
+        const node = rowNode(p.cost, p.extraCreated ? p.name + ' [洗]' : p.name, `×${p.left}`);
+        if (!differs && p.prob > 0 && total > 0) {
+          const odds = el(doc, 'span', 'hs-odds', `${Math.round(p.prob * 100)}%`);
+          odds.title = t.drawOdds;
+          const line = el(doc, 'span');
+          line.style.setProperty('--prob', Math.min(100, p.prob * 100) + '%');
+          odds.prepend(line);
+          node.append(odds);
+        }
+        trackerList.append(node);
+      } else {
+        trackerList.append(rowNode(p.cost, p.name + (p.created ? ' · ' + t.oppCreated : ''), `×${p.count}`, p.created ? 'is-created' : ''));
       }
-      if (!tr.oppRemaining || !tr.oppRemaining.length) {
-        oppTrackerList.append(el(doc, 'div', 'hs-tr-hint', t.deckEmpty));
-        return;
-      }
-      for (const c of tr.oppRemaining) {
-        const probText = c.prob > 0 ? ` ${Math.round(c.prob * 100)}%` : '';
-        oppTrackerList.append(rowNode(doc, c.cost, c.name, `×${c.left}${probText}`));
-      }
-      return;
     }
-
-    if (activeOppTab === 'opp') {
-      if (!tr.oppPlayed || !tr.oppPlayed.length) {
-        oppTrackerList.append(el(doc, 'div', 'hs-tr-hint', t.noPlaysYet));
-        return;
-      }
-      for (const p of tr.oppPlayed) {
-        const right = `${p.count > 1 ? `×${p.count} ` : ''}${p.created ? t.oppCreated : ''}`.trim();
-        oppTrackerList.append(rowNode(doc, p.cost, p.name, right, p.created ? 'is-created' : ''));
-      }
-      return;
-    }
-
-    if (tr.oppSecrets > 0) {
-      oppTrackerList.append(el(doc, 'div', 'hs-tr-secret', t.secretsCount(tr.oppSecrets)));
-    }
-    if (!tr.oppHand || !tr.oppHand.length) {
-      oppTrackerList.append(el(doc, 'div', 'hs-tr-hint', t.noOppHand));
-      return;
-    }
-    for (const h of tr.oppHand) {
-      const label = h.revealedName
-        ? `#${h.slot} ${h.revealedName} [明牌]`
-        : h.isCoin
-          ? `#${h.slot} ${t.oppCoin}`
-          : `#${h.slot} T${h.enteredTurn} ${h.created ? (h.creatorName ? `${t.oppCreated}(${h.creatorName})` : t.oppCreated) : t.oppDraw}`;
-      oppTrackerList.append(rowNode(doc, null, label, t.heldTurns(h.age), h.created ? 'is-created' : ''));
-    }
-  };
+    trackerList.scrollTop = scroll;
+  }
 
   const renderDeckBarNodes = (bar, rawList, selectMethod, deleteMethod, prevSig) => {
     const list = Array.isArray(rawList) ? rawList : [];
@@ -1210,10 +1548,12 @@ function mount(ctx) {
       const chipWrap = el(doc, 'div', `hs-deck-chip${d.active ? ' is-on' : ''}`);
       const pickBtn = el(doc, 'button', 'hs-deck-chip-btn', d.heroClass ? `${d.heroClass}·${deckLabel(d)}` : deckLabel(d));
       pickBtn.type = 'button';
-      pickBtn.title = deleteMethod ? d.name : `${t.library.tracker} · ${deckLabel(d)}`;
+      pickBtn.title = `${t.library.tracker} · ${deckLabel(d)}`;
+      pickBtn.setAttribute('aria-pressed', String(d.active));
+      if (d.active) pickBtn.append(' · ' + t.stopCode);
       pickBtn.addEventListener('click', async () => {
         try {
-          const res = await ctx.invoke(selectMethod, [d.active ? '' : d.id]);
+          const res = await invoke(selectMethod, [d.active ? '' : d.id]);
           if (!res.ok) throw new Error(res.error || t.fail);
           apply(res);
         } catch (err) {
@@ -1223,12 +1563,16 @@ function mount(ctx) {
       bar.append(chipWrap);
       chipWrap.append(pickBtn);
       if (!deleteMethod) continue;
-      const delBtn = el(doc, 'button', 'hs-deck-chip-del', '×');
+      const delBtn = el(doc, 'button', 'hs-deck-chip-del', t.removeCode);
       delBtn.type = 'button';
       delBtn.title = t.deleteDeckTitle;
       delBtn.addEventListener('click', async () => {
+        if (delBtn.textContent !== t.confirmCode) {
+          delBtn.textContent = t.confirmCode;
+          return;
+        }
         try {
-          const res = await ctx.invoke(deleteMethod, [d.id]);
+          const res = await invoke(deleteMethod, [d.id, d.revision]);
           if (!res.ok) throw new Error(res.error || t.fail);
           apply(res);
         } catch (err) {
@@ -1242,39 +1586,31 @@ function mount(ctx) {
 
   const renderTracker = (status) => {
     const tr = status.tracker;
+    library.render(tr || status.library);
     latestTracker = tr || null;
-    library.render(tr);
-    if (!tr) { trackersGrid.hidden = true; return; }
-    trackersGrid.hidden = false;
-
-    const myBadges = [];
-    if (tr.deckName) myBadges.push(tr.deckName);
-    else if (tr.myClass) myBadges.push(tr.myClass);
-    if (tr.inGame) myBadges.push(`${tr.myRemainingCount}`);
-    if (tr.remainingBurstDamage > 0) myBadges.push(t.burstBadge(tr.remainingBurstDamage));
-    if (tr.hasDuplicates === false) myBadges.push(t.highlanderReady);
-    myTrackerTitle.textContent = myBadges.length ? `${t.myTrackerTitle} · ${myBadges.join(' · ')}` : t.myTrackerTitle;
-
-    const oppBadges = [];
-    if (tr.oppDeckName) oppBadges.push(tr.oppDeckName);
-    else if (tr.oppClass) oppBadges.push(tr.oppClass);
-    if (tr.inGame) oppBadges.push(`${t.hand}${tr.oppHandCount ?? 0}/${t.deck}${tr.oppDeckCount ?? 0}`);
-    if (tr.oppSecrets > 0) oppBadges.push(t.secretsCount(tr.oppSecrets));
-    oppTrackerTitle.textContent = oppBadges.length ? `${t.oppTrackerTitle} · ${oppBadges.join(' · ')}` : t.oppTrackerTitle;
-
-    oppDeckUi.clearBtn.hidden = !(tr.hasOppImportedDeck ?? (tr.oppDeckSource === 'imported' || tr.oppDeckMismatch));
-    myDeckBarSig = renderDeckBarNodes(myDeckBar, tr.savedDecks, 'selectDeck', null, myDeckBarSig);
-    oppDeckBarSig = renderDeckBarNodes(oppDeckUi.bar, tr.oppSavedDecks, 'selectOppDeck', 'deleteOppDeck', oppDeckBarSig);
-
-    if (tr.matchupBrief) {
-      matchupRow.hidden = false;
-      matchupRow.textContent = tr.matchupBrief;
-    } else {
-      matchupRow.hidden = true;
-      matchupRow.textContent = '';
+    const gameKey = tr?.gameKey ?? status.gameMode;
+    if (previousGame !== gameKey) {
+      previousGame = gameKey;
+      expanded.clear();
+      button.replaceChildren(icon(doc, 'star'), t.ask);
+      adviceBox.open = false;
+      activeTab = 'rem';
+      trackerList.scrollTop = 0;
+      oppSearchMsg.hidden = true;
+      oppSearchMsg.textContent = '';
+      setManage(false);
     }
-    renderMyTrackerBody(tr);
-    renderOppTrackerBody(tr);
+    trackersGrid.hidden = !tr;
+    sides.hidden = !tr?.inGame && (!status.me || status.ended);
+    trackerHint.hidden = Boolean(tr?.inGame);
+    trackerHint.textContent = status.ended ? t.notLive : status.me ? t.unknown : t.waiting;
+    myCount.textContent = tr?.inGame ? (tr.myRemainingCount ?? '—') : '—';
+    oppCount.textContent = tr?.inGame && tr.oppPlayed?.length ? tr.oppPlayed.reduce((sum, p) => sum + p.count, 0) : '—';
+    renderCards();
+    if (!tr) return;
+    searchOppBtn.disabled = searching || !tr.inGame || !tr.oppClass;
+    myDeckBarSig = renderDeckBarNodes(myDeckUi.bar, tr.savedDecks, 'selectDeck', null, myDeckBarSig);
+    oppDeckBarSig = renderDeckBarNodes(oppDeckUi.bar, tr.oppSavedDecks, 'selectOppDeck', 'deleteOppDeck', oppDeckBarSig);
   };
 
   let refreshSeq = 0;
@@ -1284,15 +1620,18 @@ function mount(ctx) {
     latestGameMode = payload.status.gameMode || (payload.status.bg ? 'battlegrounds' : 'idle');
     renderHead(payload.status);
     renderProgress(payload.status);
+    rank.hidden = progWrap.hidden;
     renderStats(payload.status);
     renderSwitches(payload.status.auto);
     renderLearning(payload.status.learning);
+    study.hidden = learningRow.hidden;
     renderTracker(payload.status);
     renderVoice(payload.status);
     renderThoughts(payload.status.thoughts);
     renderFigure(payload.figure);
     if (payload.advice !== undefined) renderAdvice(payload.advice);
-    button.disabled = busy || payload.status.ended || (!payload.status.me && !payload.status.bg);
+    canAsk = !payload.status.ended && Boolean(payload.status.tracker?.inGame || payload.status.bg);
+    button.disabled = busy || !canAsk;
     const isBgOrUnsup = latestGameMode === 'battlegrounds' || latestGameMode === 'unsupported';
     selfPlayBtn.disabled = isBgOrUnsup;
     if (!selfPlayNote.classList.contains('is-ok') && !selfPlayNote.classList.contains('is-bad')) {
@@ -1320,23 +1659,24 @@ function mount(ctx) {
   learningToggleBtn.addEventListener('click', async () => {
     try {
       const cur = learningToggleBtn.textContent === t.learningOn;
-      apply(await ctx.invoke('learning', [!cur]));
+      apply(await invoke('learning', [!cur]));
     } catch (err) { showError(err); }
   }, { signal: ctx.signal });
   learningEvidenceBtn.addEventListener('click', async () => {
     try {
-      const res = await ctx.invoke('learningEvidence', []);
-      if (res && res.message) learningMsg.textContent = String(res.message).replace(/\s+/g, ' · ').slice(0, 240);
+      const res = await invoke('learningEvidence', []);
+      if (res && res.message) evidence.textContent = String(res.message);
     } catch (err) { showError(err); }
   }, { signal: ctx.signal });
   learningClearBtn.addEventListener('click', async () => {
     // 首击也调用服务端 arm（服务端要求 30 秒内二次确认才真正清空），不依赖前端本地状态。
     try {
-      const res = await ctx.invoke('learningClear', [true]);
+      const res = await invoke('learningClear', [true]);
       apply(res);
       if (res && res.ok) {
+        evidence.textContent = '';
         learningClearArmed = false;
-        if (learningClearTimer) clearTimeout(learningClearTimer);
+        learningClearTimer?.dispose();
         learningClearBtn.textContent = t.learningClear;
         learningMsg.textContent = t.learningCleared;
         return;
@@ -1345,8 +1685,8 @@ function mount(ctx) {
         learningClearArmed = true;
         learningClearBtn.textContent = t.learningConfirm;
         if (res.message) learningMsg.textContent = String(res.message).slice(0, 160);
-        if (learningClearTimer) clearTimeout(learningClearTimer);
-        learningClearTimer = setTimeout(() => { learningClearArmed = false; learningClearBtn.textContent = t.learningClear; }, 30000);
+        learningClearTimer?.dispose();
+        learningClearTimer = ctx.timeout(() => { learningClearArmed = false; learningClearBtn.textContent = t.learningClear; }, 30000);
       }
     } catch (err) { showError(err); }
   }, { signal: ctx.signal });
@@ -1362,44 +1702,49 @@ function mount(ctx) {
   };
 
   const showError = (err) => {
-    card.className = 'hs-card hs-kind-danger';
-    card.textContent = `${t.fail}:${err instanceof Error ? err.message : String(err)}`;
+    errorMsg.textContent = `${t.fail} · ${err instanceof Error ? err.message : String(err)}`;
   };
 
   const refresh = async () => {
     const seq = ++refreshSeq;
     try {
-      const payload = await ctx.invoke('status');
-      if (seq === refreshSeq) apply(payload);
+      const payload = await ctx.invoke('status', []);
+      if (seq === refreshSeq) {
+        errorMsg.textContent = '';
+        apply(payload);
+      }
     } catch (err) {
       if (seq === refreshSeq) showError(err);
     }
   };
 
+  let canAsk = false;
   button.addEventListener('click', async () => {
     if (busy) return;
     busy = true;
     button.disabled = true;
-    const old = button.textContent;
+    const game = previousGame;
     button.textContent = t.asking;
     try {
-      const payload = await ctx.invoke('ask');
+      const payload = await invoke('ask', []);
+      if (game !== previousGame || ctx.signal.aborted) return;
       apply(payload);
+      if (game !== previousGame || !canAsk) return;
       button.textContent = t.sent;
-      ctx.timeout(() => { button.textContent = old; }, 1400);
+      ctx.timeout(() => { button.replaceChildren(icon(doc, 'star'), t.ask); }, 1400);
     } catch (err) {
       showError(err);
-      button.textContent = old;
     } finally {
       busy = false;
-      button.disabled = false;
+      if (button.textContent === t.asking) button.replaceChildren(icon(doc, 'star'), t.ask);
+      button.disabled = !canAsk;
     }
   }, { signal: ctx.signal });
 
   void refresh();
   // 2 秒一轮:日志那边的轮询是 400ms,面板不需要跟着抖;
   // 他盯着的是「回合/血量/场攻」这类会停几秒的数。
-  ctx.interval(() => { void refresh(); }, 2000);
+  ctx.interval(refresh, 2000);
 }
 
 export default {

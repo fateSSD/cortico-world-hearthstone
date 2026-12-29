@@ -91,6 +91,7 @@ test('面板登记 → 同职业手选 → 实际 tracker 回执；独立编辑�
   assert.equal((await h.invoke('saveDeck', draft)).ok, false, '旧面板不能覆盖新稿');
   assert.equal(JSON.parse((await h.receipt()).split('\n')[1]).打法笔记, update.note);
   assert.equal((await h.reference(b)).ok, true);
+  assert.equal((await h.status()).activeDeckId, a, '手选 B 不改记牌代码 A');
   assert.match(await h.receipt(), /B_ONLY/);
   assert.doesNotMatch(await h.receipt(), /A_EDIT/);
   assert.equal((await h.reference('')).ok, true);
@@ -99,7 +100,7 @@ test('面板登记 → 同职业手选 → 实际 tracker 回执；独立编辑�
   await h.world.stop();
   const restarted = mount(dir);
   restarted.world.onLines(game(), true);
-  assert.equal((await restarted.status()).activeDeckId, b);
+  assert.equal((await restarted.status()).activeDeckId, a, '重启恢复记牌代码，手选笔记不跨局');
   assert.equal((await restarted.invoke('readDeck', a)).note, update.note);
   assert.doesNotMatch(await restarted.receipt(), /_ONLY|A_EDIT/);
   assert.equal((await restarted.reference(b)).ok, true);
@@ -154,8 +155,9 @@ test('未确认我方、非构筑、职业或赛制冲突、同职业已见牌�
   assert.equal((await h.reference(b)).ok, true);
   assert.match(await h.receipt(), /B_ONLY/);
   await h.invoke('selectDeck', a);
+  assert.match(await h.receipt(), /B_ONLY/, '切换记牌器不代选或取消手记');
   await h.invoke('selectDeck', b);
-  assert.doesNotMatch(await h.receipt(), /_ONLY/);
+  assert.match(await h.receipt(), /B_ONLY/);
 });
 
 test('默认自动识别在我方有两张明牌后可手选，超过构筑副本数立即停用', async (t) => {
@@ -199,6 +201,70 @@ test('同名同职业显示稳定区别，分批重连要重选；问询事件�
   await h.world.stop();
 });
 
+test('双边记牌按已见实体计数，暗牌、暗牌来源和未揭晓奥秘都不披露，换局时清除计数', async (t) => {
+  const h = mount(sandbox(t));
+  const played = (id, card, zone) => [
+    `FULL_ENTITY - Creating ID=${id} CardID=${card}`, '    tag=CARDTYPE value=SPELL',
+    '    tag=CONTROLLER value=2', '    tag=ZONE value=HAND',
+    `BLOCK_START BlockType=PLAY Entity=[id=${id} zone=HAND zonePos=1 cardId=${card} player=2] EffectCardId= EffectIndex=0 Target=0 SubOption=-1`,
+    `TAG_CHANGE Entity=${id} tag=ZONE value=${zone}`, 'BLOCK_END',
+  ];
+  h.world.onLines(game('GT_RANKED', [
+    'FULL_ENTITY - Creating ID=81 CardID=', '    tag=CONTROLLER value=1', '    tag=ZONE value=DECK',
+    'FULL_ENTITY - Creating ID=82 CardID=CS2_024', '    tag=CONTROLLER value=1', '    tag=ZONE value=DECK',
+    'FULL_ENTITY - Creating ID=83 CardID=CS2_029', '    tag=CONTROLLER value=2', '    tag=ZONE value=HAND',
+    'FULL_ENTITY - Creating ID=84 CardID=CS2_032', '    tag=CONTROLLER value=2', '    tag=CREATOR value=83', '    tag=ZONE value=HAND',
+    ...played(85, 'EX1_606', 'GRAVEYARD'), ...played(86, 'EX1_606', 'GRAVEYARD'),
+    ...played(87, 'EX1_287', 'SECRET'),
+  ].map(power)), false);
+  const tr = await h.status();
+  assert.equal(tr.inGame, true);
+  assert.equal(tr.deckSource, 'none');
+  assert.equal(tr.myRemainingCount, 2);
+  assert.deepEqual(tr.myRemaining.map(p => [p.name, p.left]), [['寒冰箭', 1]]);
+  assert.deepEqual(tr.oppPlayed.map(p => [p.name, p.count]), [['盾牌格挡', 2]]);
+  assert.equal(tr.oppHand.length, 2);
+  assert.doesNotMatch(JSON.stringify(tr), /火球术|烈焰风暴|法术反制|CS2_029|CS2_032|EX1_287/);
+  const next = game('GT_RANKED', []);
+  h.world.onLines(next.slice(0, 3), false);
+  const waiting = await h.invoke('status');
+  assert.equal(waiting.status.me, null);
+  assert.equal(waiting.advice, null);
+  assert.equal(waiting.status.tracker.inGame, false);
+  assert.deepEqual(waiting.status.tracker.oppPlayed, []);
+  h.world.onLines(next.slice(3), false);
+  const fresh = await h.status();
+  assert.notEqual(fresh.gameKey, tr.gameKey);
+  assert.equal(fresh.myRemainingCount, null);
+  assert.deepEqual(fresh.oppHand, []);
+  assert.deepEqual(fresh.myRemaining, []);
+});
+
+test('改动或删除正在记牌的代码会停用它，战棋仍可整理目录，不能启用构筑手记', async (t) => {
+  const h = mount(sandbox(t));
+  const a = await h.add('A', mageA, noteA);
+  const b = await h.add('B', mageB, noteB);
+  await h.invoke('selectDeck', a);
+  h.world.onLines(game(), false);
+  await h.reference(b);
+  const draft = await h.invoke('readDeck', a);
+  assert.equal((await h.invoke('saveDeck', { ...draft, code: code(555) })).ok, true);
+  assert.equal((await h.status()).activeDeckId, null);
+  assert.match(await h.receipt(), /B_ONLY/);
+  await h.invoke('selectDeck', b);
+  const record = await h.invoke('readDeck', b);
+  await h.invoke('deleteDeck', b, record.revision);
+  assert.equal((await h.status()).activeDeckId, null);
+  assert.doesNotMatch(await h.receipt(), /_ONLY/);
+  h.world.onLines(game('GT_BATTLEGROUNDS', []), false);
+  const { status } = await h.invoke('status');
+  assert.equal(status.tracker, undefined);
+  assert.deepEqual(status.library.savedDecks.map(d => d.id), [a]);
+  assert.equal(status.library.deckNote.matchKey, null);
+  assert.doesNotMatch(JSON.stringify(status.library), /A_ONLY/);
+  assert.equal((await h.invoke('readDeck', a)).note, noteA);
+});
+
 test('编辑卡组代码、清空笔记与旧版本请求都不能把原笔记继续给模型', async (t) => {
   const h = mount(sandbox(t));
   const a = await h.add('A', mageA, noteA);
@@ -235,7 +301,8 @@ test('旧单套与多套补记、重导与清代码保留笔记，学习与记�
     h.ui.storage.find((s) => s.key === 'hearthstone-learning').clear();
     assert.match(await h.receipt(), /A_ONLY/);
     assert.match(await h.receipt('clear_deck'), /保留/);
-    assert.doesNotMatch(await h.receipt(), /_ONLY/);
+    assert.equal((await h.status()).activeDeckId, null);
+    assert.match(await h.receipt(), /A_ONLY/, '停用代码和取消参考互相独立');
     assert.equal((await mount(dir).invoke('readDeck', id)).note, noteA);
     await h.reference(id);
     h.ui.storage.find((s) => s.key === 'hearthstone-tracker').clear();

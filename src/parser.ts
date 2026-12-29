@@ -2419,7 +2419,10 @@ export class PowerLogParser {
       if (zone === 'HAND') {
         const enteredTurn = e.enteredTurn ?? 0;
         const pos = tagNum(e, 'ZONE_POSITION', e.id);
-        const creatorName = this.entityCreatorName(e);
+        // 未公开的来源牌也可能仍在对手手中，不能用它的名字间接泄露手牌。
+        const creator = this.entities.get(num(tag(e, 'DISPLAYED_CREATOR') ?? tag(e, 'CREATOR'), 0));
+        const creatorName = creator && (creator.publicInHand || ['PLAY', 'GRAVEYARD'].includes(tag(creator, 'ZONE') ?? ''))
+          ? this.entityCreatorName(e) : undefined;
         const likelyCoin = isCoinCard(e.cardId)
           || (!isCreated && !e.wasInDeck && e.initialZone === 'HAND' && enteredTurn === 0
             && this.firstPlayerId !== null && this.firstPlayerId > 0 && foeId !== this.firstPlayerId);
@@ -2485,7 +2488,7 @@ export class PowerLogParser {
         if (isSecretEntity(e)) foeRevealedSecrets.push(toCardEvent(e, e.graveyardTurn ?? e.enteredSecretTurn));
       }
 
-      if (e.cardId && e.everPlayed) {
+      if (e.cardId && e.everPlayed && !(zone === 'SECRET' && isSecretEntity(e))) {
         foePlayed.push(toCardEvent(e, e.playedTurn));
       }
       if (e.cardId && zone === 'GRAVEYARD') {
