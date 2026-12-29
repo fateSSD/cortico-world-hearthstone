@@ -5,3 +5,8 @@
 # 换行一混进去，「只改了两个文件、其余逐字节相同」（assets/figure-groove/NOTICE.md）就成了假话。
 # 贴图是二进制，git 自己认得；要保的是这几个文本件。
 assets/figure-groove/** -text
+
+# describe.json 会逐字保存提示词，避免检出时转换换行导致校验不一致。
+ENV_PROMPT.md text eol=lf
+# 保持内嵌卡表与 meta.json 的字节校验一致。
+src/data/bg_season_rules.json text eol=lf

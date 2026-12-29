@@ -85,6 +85,32 @@ export interface TrackerSnapshot {
 const VARIANT_PREFIX = /^(?:CORE_|VAN_|VANILLA_|TUTORIAL_)/;
 const bareId = (id: string): string => id.replace(VARIANT_PREFIX, '');
 
+/** 可见牌只能排除矛盾，不能证明实际套牌。硬币和生成牌已由解析器标记。 */
+export function deckNoteConflict(deck: DecodedDeck, raw: TrackerRawData): string {
+  if (!deck.heroClass || !raw.me.heroClass) return '职业尚未识别';
+  if (deck.heroClass !== raw.me.heroClass) return '职业与本局不符';
+  const format = raw.meta.formatType.toUpperCase();
+  if (/^FT_(STANDARD|WILD|TWIST|CLASSIC)$/.test(format) && format !== `FT_${deck.format.toUpperCase()}`) {
+    return '赛制与本局不符';
+  }
+  const counts = new Map<string, number>();
+  for (const card of deck.cards) {
+    const id = bareId(card.cardId);
+    counts.set(id, (counts.get(id) ?? 0) + card.count);
+  }
+  const seen = new Set<number>();
+  const me = raw.me;
+  for (const card of [...me.drawnFromDeck, ...me.handCards, ...me.playedCards, ...me.knownInDeck]) {
+    if (card.isCreated || !card.cardId || seen.has(card.entityId)) continue;
+    seen.add(card.entityId);
+    const id = bareId(card.cardId);
+    const left = counts.get(id);
+    if (!left) return '本局已见牌与卡组不符或卡表不全';
+    counts.set(id, left - 1);
+  }
+  return '';
+}
+
 function dedupeEvents(events: readonly TrackerCardEvent[]): TrackerCardEvent[] {
   const seen = new Set<string>();
   const out: TrackerCardEvent[] = [];

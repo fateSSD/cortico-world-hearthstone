@@ -91,6 +91,16 @@ const TEXT = {
     savedOk: '已更新',
     trackerTitle: '记牌器',
     myTrackerTitle: '我方记牌器',
+    library: {
+      title: '我的卡组', add: '登记卡组', edit: '编辑', save: '保存', cancel: '取消',
+      remove: '删除卡组', confirm: '确认删除卡组和笔记', use: '本局参考', stop: '取消参考',
+      using: '本局参考 · ', noNote: '未写笔记', name: '卡组名称', code: '卡组代码或分享全文',
+      notes: '打法笔记', nameHint: '如 节奏法', codeHint: '粘贴一套含代码的游戏分享文本',
+      example: '起手留牌 · 找两费随从\n取胜思路 · 靠铺场抢节奏，留直伤收尾\n对局调整 · 遇快攻先解场，打控制分批铺场',
+      help: '开局后点「本局参考」，同步切换记牌器。陪打模型按需读取这一套的笔记。换局或重启后重选。',
+      local: '卡组保存在本机。仅点记牌器标签不会启用笔记。', saved: '已保存', removed: '已删除',
+      retry: '草稿还在，检查后可重试。', limit: '请精简到 1200 字以内', tracker: '切换记牌器',
+    },
     oppTrackerTitle: '对手记牌器',
     importDeck: '导代码',
     clearDeck: '清代码',
@@ -203,6 +213,20 @@ const TEXT = {
     savedOk: 'Updated',
     trackerTitle: 'Deck Tracker',
     myTrackerTitle: 'My Tracker',
+    library: {
+      title: 'My decks', add: 'Add deck', edit: 'Edit', save: 'Save', cancel: 'Cancel',
+      remove: 'Delete deck', confirm: 'Confirm delete deck and notes', use: 'Use this game', stop: 'Stop using',
+      using: 'In use · ', noNote: 'No notes', name: 'Deck name', code: 'Deck code or export',
+      notes: 'Strategy notes', nameHint: 'e.g. Tempo Mage', codeHint: 'Paste one code or game export with a code',
+      example: 'Mulligan · Look for a two-drop\nWin condition · Build a board, save burn to finish\nMatchup · Trade vs aggro, stagger threats vs control',
+      help: 'Use this game switches the tracker and makes just that deck’s notes available to the model on request. Select again each game or after restart.',
+      local: 'Stored locally. Tracker tags alone do not enable notes.', saved: 'Saved', removed: 'Deleted',
+      retry: 'Your draft is still here. Check and retry.', limit: 'Shorten to 1200 characters', tracker: 'Switch tracker',
+      reasons: {
+        '等待构筑对局': 'Waiting for a constructed game', '本局未选择笔记': 'No notes selected this game',
+        '等待确认我方身份和职业': 'Waiting for your side and class', '日志停写，已暂停参考': 'Paused · stale log',
+      },
+    },
     oppTrackerTitle: 'Opp Tracker',
     importDeck: 'Import code',
     clearDeck: 'Clear',
@@ -303,6 +327,163 @@ function lampsHelp(doc, t) {
   }
   box.append(ul, el(doc, 'p', 'hs-help-which', t.helpWhich));
   return box;
+}
+
+function createDeckLibrary(ctx, apply) {
+  const doc = ctx.root.ownerDocument;
+  const t = text(ctx.language).library;
+  const root = el(doc, 'details', 'hs-library');
+  root.hidden = true;
+  const summary = el(doc, 'summary');
+  const count = el(doc, 'span', 'hs-library-count');
+  const status = el(doc, 'span', 'hs-library-status');
+  summary.append(el(doc, 'strong', null, t.title), count, status);
+  const body = el(doc, 'div', 'hs-library-body');
+  const list = el(doc, 'div', 'hs-library-list');
+  const msg = el(doc, 'div', 'hs-form-msg');
+  msg.setAttribute('role', 'status');
+  const button = (action, label, style = '') => {
+    const node = el(doc, 'button', `hs-mini-btn ${style}`, label);
+    node.type = 'button';
+    node.dataset.action = action;
+    return node;
+  };
+  const add = button('add', t.add);
+  const editor = el(doc, 'div', 'hs-deck-form hs-library-editor');
+  editor.hidden = true;
+  const field = (label, control) => {
+    const node = el(doc, 'label');
+    node.append(label, control);
+    return node;
+  };
+  const fields = el(doc, 'div', 'hs-library-fields');
+  const name = el(doc, 'input', 'hs-input');
+  name.placeholder = t.nameHint;
+  name.maxLength = 60;
+  const code = el(doc, 'textarea', 'hs-input hs-deck-ta');
+  code.placeholder = t.codeHint;
+  code.rows = 1;
+  code.spellcheck = false;
+  fields.append(field(t.name, name), field(t.code, code));
+  const note = el(doc, 'textarea', 'hs-input hs-deck-ta');
+  note.rows = 4;
+  note.placeholder = t.example;
+  const meter = el(doc, 'span', 'hs-library-meter');
+  const noteLabel = el(doc, 'span', 'hs-library-label', t.notes);
+  noteLabel.append(meter);
+  const actions = el(doc, 'div', 'hs-form-row');
+  const save = button('save', t.save, 'is-primary');
+  const remove = button('delete', t.remove, 'is-danger');
+  actions.append(save, button('cancel', t.cancel), remove);
+  editor.append(fields, field(noteLabel, note), actions);
+  const footer = el(doc, 'div', 'hs-form-row');
+  footer.append(add, el(doc, 'span', 'hs-form-msg', t.local));
+  body.append(el(doc, 'div', 'hs-form-msg', t.help), list, footer, editor, msg);
+  root.append(summary, body);
+
+  let draft = null;
+  let pending = false;
+  let last = '';
+  const feedback = (message, error = false) => {
+    msg.textContent = message;
+    msg.className = `hs-form-msg ${error ? 'is-err' : 'is-ok'}`;
+  };
+  const changed = () => {
+    remove.textContent = t.remove;
+    const long = note.value.length > 1200;
+    meter.textContent = `${long ? t.limit + ' · ' : ''}${note.value.length} / 1200`;
+    meter.classList.toggle('is-over', long);
+    save.disabled = long;
+  };
+  const edit = (value) => {
+    draft = value;
+    name.value = value?.name ?? '';
+    code.value = value?.code ?? '';
+    note.value = value?.note ?? '';
+    editor.hidden = !value;
+    footer.hidden = Boolean(value);
+    list.inert = Boolean(value);
+    remove.hidden = !value?.id;
+    changed();
+    if (value) name.focus();
+    else add.focus();
+  };
+  editor.addEventListener('input', changed, { signal: ctx.signal });
+  body.addEventListener('click', async (event) => {
+    const target = event.target.closest('button[data-action]');
+    if (!target || pending || target.disabled) return;
+    const { action, id, match, revision } = target.dataset;
+    feedback('');
+    if (action === 'add') return edit({ id: '', revision: '' });
+    if (action === 'cancel') return edit(null);
+    if (action === 'delete' && remove.textContent !== t.confirm) {
+      remove.textContent = t.confirm;
+      return;
+    }
+    pending = true;
+    body.inert = true;
+    try {
+      let res;
+      if (action === 'edit') res = await ctx.invoke('readDeck', [id]);
+      if (action === 'reference') res = await ctx.invoke('referenceDeck', [id, match, revision]);
+      if (action === 'delete') res = await ctx.invoke('deleteDeck', [draft.id, draft.revision]);
+      if (action === 'save') res = await ctx.invoke('saveDeck', [{
+        id: draft.id, revision: draft.revision, name: name.value, code: code.value, note: note.value,
+      }]);
+      if (ctx.signal.aborted) return;
+      apply(res);
+      if (!res?.ok) throw new Error(res?.error || text(ctx.language).fail);
+      body.inert = false;
+      if (action === 'edit') edit(res);
+      if (action === 'save' || action === 'delete') {
+        edit(null);
+        feedback(action === 'save' ? t.saved : t.removed);
+      }
+    } catch (err) {
+      feedback(`${err instanceof Error ? err.message : err} ${draft ? t.retry : ''}`, true);
+    } finally {
+      body.inert = pending = false;
+    }
+  }, { signal: ctx.signal });
+
+  function render(tr) {
+    root.hidden = !tr?.deckNote;
+    if (root.hidden) return;
+    const decks = tr.savedDecks;
+    const state = tr.deckNote;
+    const sig = JSON.stringify([decks, state]);
+    if (last === sig) return;
+    last = sig;
+    const selected = decks.find((d) => d.id === state.referenceId);
+    count.textContent = String(decks.length);
+    status.textContent = selected ? t.using + deckLabel(selected) : (t.reasons?.[state.reason] || state.reason);
+    status.classList.toggle('is-on', Boolean(selected));
+    list.replaceChildren();
+    for (const d of decks) {
+      const active = d === selected;
+      const display = deckLabel(d);
+      const row = el(doc, 'div', `hs-library-row${active ? ' is-on' : ''}`);
+      const label = el(doc, 'div', 'hs-library-name');
+      label.append(el(doc, 'strong', null, display),
+        el(doc, 'span', null, [d.heroClass, !d.hasNote && t.noNote].filter(Boolean).join(' · ')));
+      const open = button('edit', t.edit);
+      open.dataset.id = d.id;
+      open.setAttribute('aria-label', `${t.edit} ${display}`);
+      row.append(label, open);
+      if (d.hasNote && state.matchKey) {
+        const use = button('reference', active ? t.stop : t.use, active ? '' : 'is-primary');
+        Object.assign(use.dataset, { id: active ? '' : d.id, match: state.matchKey, revision: d.revision });
+        use.setAttribute('aria-label', `${use.textContent} ${display}`);
+        row.append(use);
+      }
+      list.append(row);
+    }
+  }
+  return { root, render };
+}
+
+function deckLabel(d) {
+  return d.codeTag ? `${d.name} · #${d.codeTag}` : d.name;
 }
 
 function mount(ctx) {
@@ -438,7 +619,9 @@ function mount(ctx) {
     clearBtn.addEventListener('click', async () => {
       clearBtn.disabled = true;
       try {
-        apply(await ctx.invoke(clearMethod, []));
+        const res = await ctx.invoke(clearMethod, []);
+        if (!res.ok) throw new Error(res.error || t.fail);
+        apply(res);
       } catch (err) {
         showError(err);
       } finally {
@@ -455,8 +638,9 @@ function mount(ctx) {
   const myTrackerBox = el(doc, 'div', 'hs-tracker hs-tracker-me');
   const myTrackerHead = el(doc, 'div', 'hs-tracker-head');
   const myTrackerTitle = el(doc, 'span', 'hs-tracker-title', t.myTrackerTitle);
-  const myDeckUi = createDeckImporter('importDeck', 'clearDeck');
-  myTrackerHead.append(myTrackerTitle, myDeckUi.actions);
+  const library = createDeckLibrary(ctx, (res) => apply(res));
+  const myDeckBar = el(doc, 'div', 'hs-deck-bar');
+  myTrackerHead.append(myTrackerTitle);
 
   let activeMyTab = 'rem';
   const myTabRow = el(doc, 'div', 'hs-tabs');
@@ -475,7 +659,7 @@ function mount(ctx) {
     myTabRow.append(b);
   }
   const myTrackerList = el(doc, 'div', 'hs-tracker-list');
-  myTrackerBox.append(myTrackerHead, myDeckUi.bar, myDeckUi.form, myTabRow, myTrackerList);
+  myTrackerBox.append(myTrackerHead, myDeckBar, myTabRow, myTrackerList);
 
   const oppTrackerBox = el(doc, 'div', 'hs-tracker hs-tracker-opp');
   const oppTrackerHead = el(doc, 'div', 'hs-tracker-head');
@@ -655,7 +839,7 @@ function mount(ctx) {
   /* 灯说明放在最底下 —— 用户是「看到灰点、滚下来找答案」才需要它。 */
   const helpBox = lampsHelp(doc, t);
 
-  wrap.append(head, progWrap, stats, button, card, trackersGrid, voiceRow, switches, learningRow, selfPlayRow, figureRow, thoughtsRow, helpBox, footer);
+  wrap.append(head, progWrap, stats, button, card, library.root, trackersGrid, voiceRow, switches, learningRow, selfPlayRow, figureRow, thoughtsRow, helpBox, footer);
 
   let busy = false;
   let lastKey = '';
@@ -715,8 +899,6 @@ function mount(ctx) {
       arenaResetBtn.disabled = false;
     }
   }, { signal: ctx.signal });
-
-  // 多卡组导入/清空事件已由 createDeckImporter 统一绑定
 
   const chip = (state) => {
     statusChip.dataset.state = state;
@@ -1026,28 +1208,34 @@ function mount(ctx) {
     bar.hidden = false;
     for (const d of list) {
       const chipWrap = el(doc, 'div', `hs-deck-chip${d.active ? ' is-on' : ''}`);
-      const pickBtn = el(doc, 'button', 'hs-deck-chip-btn', d.heroClass ? `${d.heroClass}·${d.name}` : d.name);
+      const pickBtn = el(doc, 'button', 'hs-deck-chip-btn', d.heroClass ? `${d.heroClass}·${deckLabel(d)}` : deckLabel(d));
       pickBtn.type = 'button';
-      pickBtn.title = d.name;
+      pickBtn.title = deleteMethod ? d.name : `${t.library.tracker} · ${deckLabel(d)}`;
       pickBtn.addEventListener('click', async () => {
         try {
-          apply(await ctx.invoke(selectMethod, [d.active ? '' : d.id]));
+          const res = await ctx.invoke(selectMethod, [d.active ? '' : d.id]);
+          if (!res.ok) throw new Error(res.error || t.fail);
+          apply(res);
         } catch (err) {
           showError(err);
         }
       }, { signal: ctx.signal });
+      bar.append(chipWrap);
+      chipWrap.append(pickBtn);
+      if (!deleteMethod) continue;
       const delBtn = el(doc, 'button', 'hs-deck-chip-del', '×');
       delBtn.type = 'button';
       delBtn.title = t.deleteDeckTitle;
       delBtn.addEventListener('click', async () => {
         try {
-          apply(await ctx.invoke(deleteMethod, [d.id]));
+          const res = await ctx.invoke(deleteMethod, [d.id]);
+          if (!res.ok) throw new Error(res.error || t.fail);
+          apply(res);
         } catch (err) {
           showError(err);
         }
       }, { signal: ctx.signal });
-      chipWrap.append(pickBtn, delBtn);
-      bar.append(chipWrap);
+      chipWrap.append(delBtn);
     }
     return sig;
   };
@@ -1055,6 +1243,7 @@ function mount(ctx) {
   const renderTracker = (status) => {
     const tr = status.tracker;
     latestTracker = tr || null;
+    library.render(tr);
     if (!tr) { trackersGrid.hidden = true; return; }
     trackersGrid.hidden = false;
 
@@ -1073,9 +1262,8 @@ function mount(ctx) {
     if (tr.oppSecrets > 0) oppBadges.push(t.secretsCount(tr.oppSecrets));
     oppTrackerTitle.textContent = oppBadges.length ? `${t.oppTrackerTitle} · ${oppBadges.join(' · ')}` : t.oppTrackerTitle;
 
-    myDeckUi.clearBtn.hidden = !(tr.hasImportedDeck ?? (tr.deckSource === 'imported' || tr.deckMismatch));
     oppDeckUi.clearBtn.hidden = !(tr.hasOppImportedDeck ?? (tr.oppDeckSource === 'imported' || tr.oppDeckMismatch));
-    myDeckBarSig = renderDeckBarNodes(myDeckUi.bar, tr.savedDecks, 'selectDeck', 'deleteDeck', myDeckBarSig);
+    myDeckBarSig = renderDeckBarNodes(myDeckBar, tr.savedDecks, 'selectDeck', null, myDeckBarSig);
     oppDeckBarSig = renderDeckBarNodes(oppDeckUi.bar, tr.oppSavedDecks, 'selectOppDeck', 'deleteOppDeck', oppDeckBarSig);
 
     if (tr.matchupBrief) {
@@ -1089,8 +1277,10 @@ function mount(ctx) {
     renderOppTrackerBody(tr);
   };
 
+  let refreshSeq = 0;
   const apply = (payload) => {
     if (!payload || !payload.status) return;
+    refreshSeq++;
     latestGameMode = payload.status.gameMode || (payload.status.bg ? 'battlegrounds' : 'idle');
     renderHead(payload.status);
     renderProgress(payload.status);
@@ -1177,10 +1367,12 @@ function mount(ctx) {
   };
 
   const refresh = async () => {
+    const seq = ++refreshSeq;
     try {
-      apply(await ctx.invoke('status'));
+      const payload = await ctx.invoke('status');
+      if (seq === refreshSeq) apply(payload);
     } catch (err) {
-      showError(err);
+      if (seq === refreshSeq) showError(err);
     }
   };
 

@@ -52,6 +52,15 @@ export interface SavedDeckSummary {
   name: string;
   heroClass: string;
   active: boolean;
+  hasNote?: boolean;
+  revision?: string;
+  codeTag?: string;
+}
+
+export interface DeckNoteStatus {
+  matchKey: string | null;
+  referenceId: string | null;
+  reason: string;
 }
 
 export interface PanelTrackerView {
@@ -65,6 +74,7 @@ export interface PanelTrackerView {
   oppDeckCount?: number;
   oppHandCount?: number;
   savedDecks?: SavedDeckSummary[];
+  deckNote?: DeckNoteStatus;
   activeDeckId?: string | null;
   hasOppImportedDeck?: boolean;
   oppDeckSource?: 'imported' | 'none';

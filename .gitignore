@@ -8,6 +8,8 @@ hearthstone-arena-plan.json
 hearthstone-games.jsonl
 hearthstone-celebrated.json
 hearthstone-setup.json
+hearthstone-deck.json
+hearthstone-opp-deck.json
 
 *.log
 .DS_Store
