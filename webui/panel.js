@@ -9,14 +9,14 @@
 
 const TEXT = {
   zh: {
-    helpTitle: '扩展名旁边那三盏灯怎么看？',
+    helpTitle: '扩展名旁边那两盏灯怎么看？',
     helpOn: '绿',
     helpOnDesc: '上一次是好的，正常。',
     helpOff: '灰',
     helpOffDesc: '没启用，不是坏了 —— 比如模式调成了「安静」，或者这局已经打完了。不用管。',
     helpErr: '红',
     helpErrDesc: '读不到对局，要去处理。原因和怎么办，鼠标停在灯上能看到。',
-    helpWhich: '三盏灯分别是：日志（读得到对局吗）、模式（她会自动开口还是等你说）、形象包（蹦迪、律动那些动作要装包，宿主认不出就丢掉）。',
+    helpWhich: '两盏灯分别是：日志（读得到对局吗）、模式（她会自动开口还是等你说）。',
     turn: (n) => `第 ${n} 回合`,
     myTurn: '轮到你',
     foeTurn: '对手回合',
@@ -48,9 +48,6 @@ const TEXT = {
     feedbackCopied: '已复制 6316@qq.com',
     feedbackFail: '复制失败 —— 手动抄一下：6316@qq.com',
     selfPlayBtn: '这局你来打',
-    figInstall: '装形象包',
-    figReinstall: '重装形象包',
-    figInstalling: '正在装…',
     selfPlayNote: '按了之后她会气泡里问你一句，你答了才开始。她要先开着「电脑操作」才动得了手。',
     selfPlayBgNote: '酒馆战棋仅支持实时陪打与局面解读，不支持代打操作。',
     selfPlaySent: '叫她了 —— 等她气泡里问你',
@@ -94,7 +91,7 @@ const TEXT = {
     estimate: '按代码推算', arenaEstimate: '按选牌推算', publicCards: '仅计已见出牌', known: '只列已知牌',
     countDiff: '张数与日志未对齐', unknown: '等日志确认', noRows: '暂无可核对的牌名',
     manageHelp: '点卡组启用记牌，再点停用。代码跨局保留，请核对当前套牌。对手代码只用于推算。',
-    rank: '战绩与校准', study: '对局学习', diagnosis: '日志、形象包与反馈', turnStyle: '陪打方式',
+    rank: '战绩与校准', study: '对局学习', diagnosis: '日志与反馈', turnStyle: '陪打方式',
     threat: (n, a) => `对手有 ${n} 个随从，合计 ${a} 点场攻。`,
     details: '查看局面建议', logWait: '等待对局', oppGuess: '可能是硬币', drawOdds: '下抽概率',
     myTrackerTitle: '我方记牌器',
@@ -141,14 +138,14 @@ const TEXT = {
     highlanderReady: '宇宙✓',
   },
   en: {
-    helpTitle: 'What do the three dots next to the extension name mean?',
+    helpTitle: 'What do the two dots next to the extension name mean?',
     helpOn: 'Green',
     helpOnDesc: 'last time worked. Normal.',
     helpOff: 'Grey',
     helpOffDesc: 'not enabled — that is not a fault. Quiet mode, or the match already ended. Nothing to do.',
     helpErr: 'Red',
     helpErrDesc: 'cannot read the match. Hover the dot for the reason and the fix.',
-    helpWhich: 'The three are: log (can it read the match), mode (does she speak up by herself), figures (dance and bounce moves need a figure pack).',
+    helpWhich: 'The two are: log (can it read the match) and mode (does she speak up by herself).',
     turn: (n) => `Turn ${n}`,
     myTurn: 'your turn',
     foeTurn: 'their turn',
@@ -180,9 +177,6 @@ const TEXT = {
     feedbackCopied: 'Copied 6316@qq.com',
     feedbackFail: 'Copy failed — the address is 6316@qq.com',
     selfPlayBtn: 'You take this one',
-    figInstall: 'Install figure pack',
-    figReinstall: 'Install again',
-    figInstalling: 'Installing…',
     selfPlayNote: 'She will ask you in a bubble first — nothing happens until you say yes. Computer use must be enabled for her to act.',
     selfPlayBgNote: 'Battlegrounds only supports live commentary and board advice — auto-play is disabled.',
     selfPlaySent: 'Asked her — wait for the bubble',
@@ -226,7 +220,7 @@ const TEXT = {
     estimate: 'Estimated from code', arenaEstimate: 'Estimated from picks', publicCards: 'Observed plays only', known: 'Known cards only',
     countDiff: 'Count differs from log', unknown: 'Waiting for log', noRows: 'No known cards',
     manageHelp: 'Click a deck to use or disable it. Codes persist across games. Opponent lists are estimates.',
-    rank: 'Rank & calibration', study: 'Learning', diagnosis: 'Log, figure & feedback', turnStyle: 'Commentary',
+    rank: 'Rank & calibration', study: 'Learning', diagnosis: 'Log & feedback', turnStyle: 'Commentary',
     threat: (n, a) => `Enemy minions: ${n} · Board attack: ${a}`,
     details: 'Board advice', logWait: 'Waiting', oppGuess: 'Possible Coin', drawOdds: 'Next draw',
     myTrackerTitle: 'My Tracker',
@@ -1037,32 +1031,6 @@ function mount(ctx) {
   // 感想栏：跨对局的东西，放在「这局怎么样」那一堆下面。
   const thoughtsRow = el(doc, 'div', 'hs-thoughts');
 
-  /*
-   * 形象包：那组跟随动作只有装了才存在，而形象包没地方发，只能跟着扩展走。
-   *
-   * **装的动作要他点了才发生**（2026-11-16）。原来是载入即装 —— 官方
-   * `cortico-extensions#659` 明确要求改掉：装个陪打扩展不该顺带往
-   * 桌宠的 `data/figures/` 里塞东西。所以这里只有按钮，没有自动。
-   */
-  const figureRow = el(doc, 'div', 'hs-figure');
-  const figureMsg = el(doc, 'div', 'hs-figure-msg', '');
-  const figureBtn = el(doc, 'button', 'hs-figure-btn', t.figInstall);
-  figureBtn.type = 'button';
-  figureRow.append(figureMsg, figureBtn);
-
-  figureBtn.addEventListener('click', async () => {
-    if (figureBtn.disabled) return;
-    figureBtn.disabled = true;
-    figureBtn.textContent = t.figInstalling;
-    try {
-      apply(await invoke('figure', []));
-    } catch (err) {
-      showError(err);
-      figureBtn.textContent = t.figReinstall;
-      figureBtn.disabled = false;
-    }
-  }, { signal: ctx.signal });
-
   // 反馈入口放最底下，不打扰上面那块。
   const footer = el(doc, 'div', 'hs-footer');
   // 反馈入口：**点击复制邮箱**，不是 mailto。
@@ -1144,7 +1112,7 @@ function mount(ctx) {
   review.append(rank, study, thoughtsRow);
   const logNote = el(doc, 'div', 'hs-caption');
   preferences.append(section(t.turnStyle, voiceRow, switches, selfPlayRow),
-    section(t.diagnosis, logNote, figureRow, helpBox, footer));
+    section(t.diagnosis, logNote, helpBox, footer));
   wrap.append(head, errorMsg, banner, ...Object.values(pages));
   const focusByPage = new Map();
   for (const [key, page] of Object.entries(pages)) {
@@ -1628,7 +1596,6 @@ function mount(ctx) {
     renderTracker(payload.status);
     renderVoice(payload.status);
     renderThoughts(payload.status.thoughts);
-    renderFigure(payload.figure);
     if (payload.advice !== undefined) renderAdvice(payload.advice);
     canAsk = !payload.status.ended && Boolean(payload.status.tracker?.inGame || payload.status.bg);
     button.disabled = busy || !canAsk;
@@ -1639,14 +1606,6 @@ function mount(ctx) {
     }
   };
 
-  /**
-   * 形象包那一行：说清现在什么状态，**按钮一直在**（2026-11-16 改）。
-   *
-   * 之前只在 `missing` 时露出来，装过一次的人就再也看不见它 ——
-   * 面板上这一格会变成一句没法操作的话。现在按状态换字，装过就是「重装」
-   * （`force` 整格重写，包坏了靠它救）；只有「别人的包」（occupied）禁用：
-   * 覆盖别人做的东西比装不上更糟。
-   */
   let learningClearArmed = false;
   let learningClearTimer = null;
   const renderLearning = (lv) => {
@@ -1690,16 +1649,6 @@ function mount(ctx) {
       }
     } catch (err) { showError(err); }
   }, { signal: ctx.signal });
-
-  const renderFigure = (fig) => {
-    if (!fig) { figureRow.hidden = true; return; }
-    figureRow.hidden = false;
-    figureMsg.textContent = fig.message || '';
-    const blocked = fig.status === 'occupied' || fig.status === 'loading';
-    figureBtn.hidden = false;
-    figureBtn.disabled = blocked;
-    figureBtn.textContent = fig.status === 'missing' ? t.figInstall : t.figReinstall;
-  };
 
   const showError = (err) => {
     errorMsg.textContent = `${t.fail} · ${err instanceof Error ? err.message : String(err)}`;

@@ -231,6 +231,14 @@ test('ensurePowerLogging：建文件、留备份、第二次不再动', () => {
     assert.equal(third.before, 'incomplete');
     assert.ok(existsSync(`${p2}.bak`), '改之前要留备份');
     assert.ok(readFileSync(p2, 'latin1').includes('Keep=me'), '别把用户的其它配置改没了');
+    assert.equal(existsSync(`${p2}.tmp`), false, '原子写后不能残留 .tmp');
+
+    // 父目录不存在时也能自动创建并原子写入
+    const nested = join(dir, 'Blizzard', 'Hearthstone', 'log.config');
+    const fourth = ensurePowerLogging(nested);
+    assert.equal(fourth.changed, true);
+    assert.ok(existsSync(nested));
+    assert.equal(existsSync(`${nested}.tmp`), false);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

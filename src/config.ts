@@ -22,6 +22,8 @@ export interface HearthstoneConfigSection extends WorldSection {
   logPath: string;
   /** 炉石装在别处时填它的根目录,自动找日志用。 */
   installDir: string;
+  /** 首次启动是否自动补齐炉石 log.config 与 client.config（改前留 .bak 备份）。关闭后仅只读已有日志。 */
+  autoConfigureLogs: boolean;
   /** 哪一方是本地玩家。auto 按日志里的 PLAYER_ID 惯例取 1。 */
   localPlayerId: 'auto' | '1' | '2';
   /** 轮到我行动时提一句。 */
@@ -118,6 +120,7 @@ export const HEARTHSTONE_DEFAULTS = (): HearthstoneConfigSection => ({
   enabled: false,
   logPath: '',
   installDir: '',
+  autoConfigureLogs: true,
   localPlayerId: 'auto',
   speakTurns: true,
   adviceInTurn: true,
@@ -166,6 +169,11 @@ export function hearthstoneConfigGroups(): ConfigGroup[] {
             title: '炉石安装目录',
             description: '装在别的盘时填根目录。留空按常见位置依次试。',
             'x-path': { kind: 'directory' },
+          },
+          'worlds.hearthstone.autoConfigureLogs': {
+            type: 'boolean',
+            title: '自动配置炉石日志',
+            description: '默认开。首次启动自动补齐炉石 log.config（开启 Power 日志与 Verbose）并关闭 client.config 的 10MB 上限，改动前保留 .bak 备份。关闭后扩展仅只读现有日志，不修改任何炉石配置文件。',
           },
           'worlds.hearthstone.localPlayerId': {
             type: 'string',

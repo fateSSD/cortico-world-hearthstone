@@ -4,7 +4,7 @@
  * 三层优先级（高优先级覆写低优先级，严禁写入宿主安装目录）：
  *   层 1（最低）：扩展内嵌兜底包 src/data/{meta.json, cards_bg.min.json, cards_constructed.min.json, bg_season_rules.json}
  *   层 2（中）  ：{dataDir}/hearthstone-cards/cache/ 热更新缓存包
- *   层 3（最高）：{dataDir}/hearthstone-cards/mods/bg_season_override.json（兼容 {dataDir}/mods/bg_season_override.json）
+ *   层 3（最高）：{dataDir}/hearthstone-cards/mods/bg_season_override.json
  */
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
@@ -400,8 +400,7 @@ function buildCatalogState(dataDir?: string | null): CatalogState {
 
     // 层 3：首日微补丁与个人外号覆写
     const modPrimary = join(dataDir, 'hearthstone-cards', 'mods', 'bg_season_override.json');
-    const modFallback = join(dataDir, 'mods', 'bg_season_override.json');
-    const override = readJsonSafe<BgSeasonOverride>(existsSync(modPrimary) ? modPrimary : modFallback);
+    const override = readJsonSafe<BgSeasonOverride>(modPrimary);
     if (override) {
       layersLoaded.push(3);
       if (override.battlegrounds) {

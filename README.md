@@ -1,10 +1,18 @@
 # 炉石陪打 · cortico-world-hearthstone
 
-Coopani 的 World 扩展（**2.0 起支持传统对战 + 酒馆战棋双模式自动切换**）。她坐在旁边只读 `Power.log` 看你打炉石：传统模式报血甲、场面、手牌、斩杀、双边记牌与复盘；酒馆战棋 8 人单人模式实时报选英雄、本数金币商店、三连与赛季机制槽位、开战前对手阵容历史与战后结算。
+Coopani 的 World 扩展（支持**传统对战 + 酒馆战棋双模式自动切换**）。她坐在旁边 100% 只读本地 `Power.log` 看你打炉石：传统模式报血甲、场面、手牌、斩杀、双边记牌、本地对局学习与复盘日记；酒馆战棋 8 人单人模式实时报选英雄、本数金币商店、三连与赛季机制槽位、开战前对手阵容历史与战后结算。
 
 **只看,不动手。** 不模拟点击、不碰游戏进程、不读内存、不内置胜率模拟（酒馆战棋禁用代打按钮）。
 
-打完一局还能陪你复盘:哪一手走了岔路、她当时建议了什么、你实际打了什么。
+## 透明披露与边界
+
+- **联网行为**：
+  1. 面板「搜卡组」按钮联网拉取 Firestone 公开构筑统计 CDN（`https://static.zerotoheroes.com/api/constructed/stats/decks/...`）并用本地解码器校验卡组代码；
+  2. 可选远端卡库热同步（`cardCatalogMetaUrl`，默认留空不联网）；
+  3. 可选模型第二意见（`llmAdvice`，默认关闭；开启后请求用户配置的 OpenAI 兼容端点）。
+- **日志自动配置（可关闭）**：扩展设置项 `worlds.hearthstone.autoConfigureLogs` 默认开启，首次启动会自动补齐炉石 `log.config`（`[Power]` 段）并关闭 `client.config` 的 10MB 上限，修改前均先留存 `.bak` 备份；在设置中关闭后，扩展仅只读已有日志，不改写任何炉石配置文件。
+- **跨 World 只读事件对照**：本地对局学习（默认开启，可暂停/清空）在传统对战结束后，仅通过宿主标准 `host.store.range({ source: 'desktop-pet' })` 只读对照 `desktop-pet` 已播报台词以判断建议是否真实出口，**不依赖也不调用 `desktop-pet` 扩展模块**。
+- **反馈渠道**：QQ 群 `284525159` / [GitHub Issues](https://github.com/fateSSD/cortico-world-hearthstone/issues)。
 
 ---
 
@@ -83,7 +91,7 @@ FileSizeLimit.Int=-1
 
 `-1` 是它自己的「无限制」。记牌器(HDT、Firestone)都会写这个键,所以它们从不撞这个问题。
 
-扩展在启动时会自己检查并补上这一行(会先留一份 `client.config.bak`),但**炉石只在启动时读这个文件** —— 所以改完要再退一次炉石才生效。那之后就不会再为这件事打断你。
+扩展在启动时（当 `autoConfigureLogs` 开启时，默认开；可在设置中关闭）会自己检查并补上这一行（会先留一份 `client.config.bak` 并采用临时文件原子写入）,但**炉石只在启动时读这个文件** —— 所以改完要再退一次炉石才生效。那之后就不会再为这件事打断你。
 
 两条从外面绕的路都试过,都不行,别再试:
 
@@ -151,23 +159,11 @@ Coopanion\data\extensions\node_modules\cortico-world-hearthstone
 
 ---
 
-## 她走路为什么不再避开你的手牌
+## 桌宠动作与手牌避让说明
 
-0.6.0 之前，扩展每次启动会往宿主桌宠包里补一套「手牌禁行带」：她走进屏幕底部中间那一段，
-就蹲下、起跳、横跨到牌区另一头。那条路是**改写宿主安装目录**，市集把这类扩展一律拉黑
-（`cortico-extensions#659`），所以整套补丁删掉了。
+本扩展**不随包捆绑或自动安装任何第三方立绘/形象包**，也绝不改写宿主安装目录（`cortico-extensions#659`）。所有表情与动作名均以用户在 Coopani 换装页选用的当前立绘词表为准。
 
-**这条功能靠形象包补不回来。** 触发条件是「她的位置落进禁行带」，而 `pet.x` 那套走位逻辑
-（`skip` / `SKIP_EDGE` / `leapTo`）整段住在宿主 `web/kit/body.js` 里 —— 形象包只能拿到
-`frame.gesture` 自己画姿态，改不了位置，也拿不到禁行带。所以：
-
-- **蹦迪、律动这类「原地动作」** → 可以做成形象包（宿主 `act()` 的 `default` 分支会把名字交回来）
-- **避开手牌这类「走位行为」** → 只能向 [Pal-AI-Lab/Coopanion](https://github.com/Pal-AI-Lab/Coopanion/issues)
-  提需求，让宿主自己开一个接口
-
-想要前者，这个扩展**自带**「律动版大肥鱼」——`assets/figure-groove/` 里就是它（底座是 Pal-AI-Lab
-的 `whale`，加了 12 个动作），启动时自动装到 `<部署>/data/figures/groove/`，你只需要去换装页选它一次。
-形象包没有地方发（市场只收 world / bot / provider），所以只能跟着扩展走。后者目前没有合法实现路径。
+避开手牌这类「走位行为」由宿主桌宠自身控制，如需原生支持可向 [Pal-AI-Lab/Coopanion](https://github.com/Pal-AI-Lab/Coopanion/issues) 提需求。
 
 ---
 
@@ -209,7 +205,7 @@ Coopanion\data\extensions\node_modules\cortico-world-hearthstone
 
 - 点「我方剩余」或「对手已出」直接切换牌表，再点当前项可收起。还有「我方已出」「对手牌库」「对手手牌」。列表可滚动到底，长表也能展开。对手已出按已见张数累计，生成牌有标记。手牌页只写公开牌名，暗牌只看来源和滞留，硬币猜测会标明。
 - 我方数量来自本局日志，缺少证据显示「—」。未启用代码时只能列已知牌。「管理代码」可分别导入和启用双方代码，点已启用的卡组可停用，卡组和笔记仍保留。代码跨局保存，请核对当前使用的套牌。由代码推算的牌表与下抽概率仅供参考，对手实际牌库和手牌无法靠代码确定。
-- 「复盘」保留段位和竞技场校准、对局学习及最近感想。「设置」可调陪打思路和开口时机，查看日志状态、代打条件、形象包和反馈。战棋与未支持模式不显示构筑记牌，仍可以整理卡组。
+- 「复盘」保留段位和竞技场校准、对局学习及最近感想。「设置」可调陪打思路和开口时机，查看日志状态、代打条件和反馈。战棋与未支持模式不显示构筑记牌，仍可以整理卡组。
 
 ## 我的卡组与打法笔记
 
@@ -431,7 +427,6 @@ node tools/build-card-table.mjs <cards.json> src/data/cards.json
 
 ```
 CORTICO_HEARTHSTONE_DEEPSEEK_API_KEY   ← 本扩展专用槽位
-CORTICO_BROWSER_DEEPSEEK_API_KEY       ← 复用 browser 扩展已经填过的
 DEEPSEEK_API_KEY
 ```
 

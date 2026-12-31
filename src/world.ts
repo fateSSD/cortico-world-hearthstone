@@ -15,10 +15,9 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Language } from 'cortico/core/language.ts';
 import type {
-  EventEnvelope, EventTag, Logger, StoragePart, ToolDef, ToolTag, World, WorldHost, WorldWebUiDecl, WorldLamp, TriggerMode,
+  EventEnvelope, EventTag, Logger, StoragePart, ToolDef, ToolTag, World, WorldHost, WorldWebUiDecl, TriggerMode,
 } from 'cortico/core/types.ts';
 import { HEARTHSTONE_ID, hearthstoneConfigGroups, type HearthstoneConfigSection } from './config.ts';
-import { ensureFigurePack, inspectFigurePack, type FigurePackResult } from './figure-pack.ts';
 import { PowerLogTail, describeSearch, looksLikePowerLog, resolvePowerLog } from './log-source.ts';
 import { isCoinCard, PowerLogParser, renderSnapshot, type ActionRecord, type GameSnapshot, type SideState, type TurnPoint } from './parser.ts';
 import { BattlegroundsEngine, bgPhaseNameZh, renderBgBoard, renderBgOpponentHistory } from './bg-engine.ts';
@@ -78,13 +77,6 @@ import {
  * desktop-pet 同样是用 import.meta.url 定位的,照它来。
  */
 const ENV_PROMPT_FILE = fileURLToPath(new URL('../ENV_PROMPT.md', import.meta.url));
-
-/**
- * 随包带的形象包(动作在它里面,不在宿主里)。
- *
- * 定位方式同 `ENV_PROMPT_FILE`:按本文件位置算,不用 `ctx.packageDir` —— 那是 bot 的代码包。
- */
-const FIGURE_PACK_SOURCE = fileURLToPath(new URL('../assets/figure-groove-game', import.meta.url));
 
 /** 庆祝记录留多少条。够挡住最近几十局,又不至于把文件养肥。 */
 const CELEBRATED_KEEP = 40;
@@ -951,16 +943,9 @@ export class HearthstoneWorld implements World {
   private readonly planPath: string;
   /**
    * 模型密钥。**不读 config.json** —— 只从部署 .env 取,和设置界面里存 key 的地方一致。
-   * 优先自己的槽位,其次复用 browser 扩展已经填过的那个(用户不必再填一次)。
+   * 优先本扩展专用槽位，其次读取通用 DEEPSEEK_API_KEY。
    */
   private readonly llmKey: string;
-  /**
-   * 随包带的形象包装到哪一步了。
-   *
-   * 留在实例上:灯要报「没装 / 装好 / 装失败」三种状态 —— 这一版能做真状态了,
-   * 上一版那盏灯只敢把装法写出来(理由见 `figureLamp`)。
-   */
-  private figurePack: FigurePackResult | null = null;
   private readonly progress: ProgressStore;
   private readonly archetypes: ArchetypeStore;
   private readonly deckPath: string;
@@ -1009,7 +994,6 @@ export class HearthstoneWorld implements World {
     this.archetypes = new ArchetypeStore(opts.dataDir);
     this.llmKey = pickKey(opts.secret, [
       'CORTICO_HEARTHSTONE_DEEPSEEK_API_KEY',
-      'CORTICO_BROWSER_DEEPSEEK_API_KEY',
       'DEEPSEEK_API_KEY',
     ]);
     this.loadArenaDeck();
@@ -1572,19 +1556,18 @@ export class HearthstoneWorld implements World {
         }
       });
     }
-    // 形象包:那组动作只能由形象包提供(宿主 `act()` 认不出的名字静默丢掉),随包带了一份。
-    // 幂等、不抛错 —— 装不上只是「她不能蹦迪」,陪打一步都不少。
-    // 那组动作只能由形象包提供。随包带了一份 —— 但**载入时不装**（2026-11-16）。
-    // 官方要求 `cortico-extensions#659`：装的动作要在面板上点，不能悄悄写盘。
-    await this.refreshFigurePack();
     // Power 日志默认是**关的**：开关在用户目录的 log.config 里，很多人从来没建过。
-    // 没开的时候炉石只往 Power.log 写错误行，扩展读到的是个空壳——而且不报错，
-    // 用户只会看到「她一句话不说」。和上面关日志上限是同一类事：装完即用，别让人翻 ini。
-    this.powerLog = ensurePowerLogging();
-    if (this.powerLog.problem) {
-      this.log?.warn(`炉石的 Power 日志开关没能处理:${this.powerLog.problem}`);
+    // 开启 autoConfigureLogs（默认开）时自动补齐并保留 .bak 备份；关闭后扩展仅只读现有日志。
+    if (this.cfg.autoConfigureLogs !== false) {
+      this.powerLog = ensurePowerLogging();
+      if (this.powerLog.problem) {
+        this.log?.warn(`炉石的 Power 日志开关没能处理:${this.powerLog.problem}`);
+      } else {
+        this.log?.info(`Power 日志:${describePowerLogging(this.powerLog)}`);
+      }
     } else {
-      this.log?.info(`Power 日志:${describePowerLogging(this.powerLog)}`);
+      this.powerLog = null;
+      this.log?.info('Power 日志自动配置已关闭（autoConfigureLogs=false），仅只读现有日志。');
     }
     // 风格档案：容器先立起来。
     // 建骨架**不算她写东西**，所以这一步不看 styleWritable —— 关了也得有地方给她读，
@@ -4471,6 +4454,7 @@ export class HearthstoneWorld implements World {
    * 之后永久不用再管。
    */
   private ensureLogLimit(logPath: string): void {
+    if (this.cfg.autoConfigureLogs === false) return;
     const installDir = installDirFromLog(logPath);
     if (!installDir || this.logLimitChecked.has(installDir)) return;
     this.logLimitChecked.add(installDir);
@@ -4507,14 +4491,12 @@ export class HearthstoneWorld implements World {
     const text = '刚把炉石的日志上限关掉了（原来 10MB，打到第三四局就断供）。\n'
       + '**但炉石只在启动时读这个设置** —— 现在这一局还是会停在 10MB，得退一次炉石再开才生效。\n'
       + '退完之后就不用再管了。';
-    void this.host?.pushEvent({
-      type: 'hearthstone.setup',
-      ts: nowIso(),
-      source: HEARTHSTONE_ID,
-      text: `[${nowIso().slice(11, 16)}] ${text}`,
-    }).catch((err: unknown) => {
-      this.log?.warn(`日志上限提醒没推出去：${err instanceof Error ? err.message : String(err)}`);
-    });
+    this.enqueue(() => this.push(
+      'hearthstone.setup',
+      'hearthstone.setup:log-limit',
+      `[${nowIso().slice(11, 16)}] ${text}`,
+      'flush',
+    ));
   }
 
   /* ---------- 面板数据面 ---------- */
@@ -4528,11 +4510,6 @@ export class HearthstoneWorld implements World {
   private async panelInvoke(panel: string, method: string, args: unknown[]): Promise<unknown> {
     if (panel !== 'main') throw new Error(`没有这块面板:${panel}`);
     if (method === 'status') return this.panelPayload();
-    /* 装形象包由面板触发，载入时不再自动装（`cortico-extensions#659`）。 */
-    if (method === 'figure') {
-      await this.installFigurePack();
-      return this.panelPayload();
-    }
     if (method === 'ask') return this.panelAsk();
     if (method === 'auto') return this.panelAuto(String(args[0] ?? ''), Boolean(args[1]));
     if (method === 'voice') return this.panelVoice(String(args[0] ?? ''));
@@ -4668,11 +4645,8 @@ export class HearthstoneWorld implements World {
     this.log?.info(`对局学习开关:${next ? '开' : '暂停'}`);
   }
 
-  private panelPayload(): { status: PanelStatus; advice: PanelAdvice | null; figure: { status: string; message: string } | null } {
+  private panelPayload(): { status: PanelStatus; advice: PanelAdvice | null } {
     if (!this.learningEnabledNow() && (this.learningActiveGame || this.parser.inGame || this.router.state === 'DETECTING')) this.markLearningPausedBarrier();
-    const figure = this.figurePack
-      ? { status: this.figurePack.status, message: this.figurePack.message }
-      : null;
     const auto = { mode: this.cfg.mode, speakTurns: this.cfg.speakTurns, speakAlerts: this.cfg.speakAlerts };
     const hisReady = existsSync(hisStylePath(this.styleDir));
     const thoughts = readThoughts(this.diaryDir(), 3);
@@ -4723,7 +4697,6 @@ export class HearthstoneWorld implements World {
           thoughts,
         },
         advice: null,
-        figure,
       };
     }
 
@@ -4746,7 +4719,6 @@ export class HearthstoneWorld implements World {
           thoughts,
         },
         advice: null,
-        figure,
       };
     }
 
@@ -4787,7 +4759,6 @@ export class HearthstoneWorld implements World {
     return {
       status,
       advice: panelAdvice(snapshot, this.cfg.keepCards, this.adviceExtra(snapshot)),
-      figure,
     };
   }
 
@@ -4902,76 +4873,6 @@ export class HearthstoneWorld implements World {
   }
 
   /* ---------- 设置页 ---------- */
-
-  /**
-   * 把随包带的形象包装进 `figures/`。
-   *
-   * 幂等、不抛错。装不上只影响「她能不能蹦迪」，陪打一步都不少 ——
-   * 所以这里绝不把异常往上抛：`start()` 抛了，整个 World 就挂不上。
-   *
-   * ⚠ **只从面板按钮调**（2026-11-16）。载入时调的是 `refreshFigurePack()`。
-   */
-  private async installFigurePack(): Promise<void> {
-    try {
-      this.figurePack = await ensureFigurePack({
-        dataDir: this.opts.dataDir,
-        sourceDir: FIGURE_PACK_SOURCE,
-        installer: HEARTHSTONE_ID,
-        log: this.log ?? undefined,
-        // 面板按钮是明确的用户动作，同版本也重写一遍（包里坏了自己救）
-        force: true,
-      });
-    } catch (error) {
-      this.figurePack = {
-        status: 'failed',
-        dir: '',
-        version: null,
-        message: `装形象包时出了意外：${error instanceof Error ? error.message : String(error)}`,
-      };
-      this.log?.warn(this.figurePack.message);
-    }
-  }
-
-  /**
-   * 启动时只**看**，不装（2026-11-16）。
-   *
-   * 载入就写盘是市集点名要求去掉的那一类行为（`cortico-extensions#659`）：
-   * 他装的是陪打扩展，不该顺带往桌宠的 `data/figures/` 里塞一个包。
-   */
-  private async refreshFigurePack(): Promise<void> {
-    try {
-      this.figurePack = await inspectFigurePack({
-        dataDir: this.opts.dataDir,
-        sourceDir: FIGURE_PACK_SOURCE,
-      });
-    } catch (error) {
-      this.figurePack = {
-        status: 'failed',
-        dir: '',
-        version: null,
-        message: `看形象包状态时出了意外：${error instanceof Error ? error.message : String(error)}`,
-      };
-      this.log?.warn(this.figurePack.message);
-    }
-  }
-
-  /** 形象包那盏灯。话都写在 `figure-pack.ts` 里 —— 两包共用一份文案，不在这里再编一遍。 */
-  private figureLamp(): WorldLamp {
-    const pack = this.figurePack;
-    if (!pack) {
-      return {
-        label: '形象包',
-        state: 'loading',
-        hint: '随包带了一个形象包，但载入时不装（装的动作要在面板上点）。点了之后装进 data/figures/groove-game/，'
-          + '装完还得去换装页选成「DeepSeek 大肥鱼 · 对局版」—— 装好和用上是两步。',
-      };
-    }
-    /* 未装（missing）和别人的包（occupied）都算「没启用」，不是故障；装失败才是故障。 */
-    const state = pack.status === 'failed'
-      ? 'error'
-      : (pack.status === 'occupied' || pack.status === 'missing' ? 'offline' : 'online');
-    return { label: '形象包', state, hint: pack.message };
-  }
 
   private storageParts(language: Language): StoragePart[] {
     const zh = language === 'zh';
@@ -5174,30 +5075,7 @@ export class HearthstoneWorld implements World {
           state: this.cfg.mode === 'quiet' ? 'offline' : 'online',
           hint: this.cfg.mode === 'quiet' ? t.lampQuiet : t.lampNormal,
         },
-        /**
-         * 形象包。**这一版报真状态。**
-         *
-         * 上一版只敢把装法写出来，因为它判断不了「装没装」—— 当时的结论是
-         * 「`ctx.dataDir` 和 companion 那个 `data/figures/` 不是一个地方，读不到」。这条是错的：
-         * `ctx.dataDir` 就是部署的 `data` 目录本身（`hearthstone-last-game.json` 就写在它下面），
-         * 桌宠的 `figures/` 也在那一层。所以现在装和报状态都做得到。
-         *
-         * 仍然报不出的只有一件：用户在换装页**选没选**这个形象 —— 那要读
-         * `worlds.desktop-pet.skin.figure`，是别人的配置段，不碰。所以灯只说「装好了」。
-         *
-         * 为什么放灯里而不是面板里：面板要前端构建产物（见 panels 上面的注释），
-         * 而灯的 `hint` 是悬停就能看全的纯文本 —— 这是首页上唯一能放长句、
-         * 又不用动宿主前端的地方。
-         */
-        this.figureLamp(),
       ],
-      // 一块面板,只干三件事:看局面、要建议、切开关。
-      // 非自动模式(mode=quiet)下这就是唯一的问法 —— 他不用再去聊天框打字。
-      //
-      // **别加第二块。** 2026-11-14 试过加一块 `figure`，界面直接报「面板产物中没有 figure，
-      // 可用面板：main」—— 宿主的 WebUI 是预构建的（`dist/web/`），每个 panel id 都要在
-      // 前端源码里有对应组件，跑过 `pnpm build:web` 才算数。扩展这边声明一个新 id，
-      // 前端没有那个组件，就是这条错。形象包的事改放灯和链接里（见上下的 lamps / links）。
       panels: [{
         id: 'main',
         title: '陪打',
@@ -5220,17 +5098,11 @@ export class HearthstoneWorld implements World {
           { name: 'hs.deck', description: '当前竞技场牌组的构成与曲线缺口；没在选牌时说明如何开始记录。', multiline: true },
           { name: 'hs.tracker', description: '当前模式与天梯/竞技场战绩、记牌器牌库剩余/对手已交牌及主流卡组匹配线索。', multiline: true },
           { name: 'hs.rules', description: '炉石核心规则摘要——判断一条建议在规则上站不站得住脚时用。', multiline: true },
+          { name: 'hs.style', description: '当前生效的打法立场档案（她自己的立场或从对局统计的你的习惯）。', multiline: true },
+          { name: 'hs.recent', description: '最近已归档对局的胜负与走势摘要。', multiline: true },
         ],
       }],
-      // 反馈入口:点开进 QQ 邮箱,地址写在按钮上可以直接抄。
-      // 放在 World 页比藏在 README 里管用 —— 想反馈的人那时正盯着这个页面。
-      //
-      // `/#/dress` 是应用内换装页的路由（**斜杠不能少**：宿主 `isSafeLinkHref()`
-      // 只放行 `/` 开头的相对路径或能 `new URL()` 解析的完整地址，`#/dress` 会被丢弃
-      // 并报一条「href 不安全」——2026-11-15 修）。上面那块「形象包」说的是「装什么」，
-      // 这里给的是「去哪儿装」—— 光有说明没有入口，等于让人自己找。
       links: [
-        { label: '装形象包 → 换装页', href: '/#/dress', inheritTheme: true },
         FEEDBACK_LINK,
       ],
     };

@@ -63,6 +63,7 @@ test('默认导出是一个 WorldDefinition', () => {
 test('默认配置:关着,且字段齐全', () => {
   const cfg = definition.defaults();
   assert.equal(cfg.enabled, false, '装完不该自己开起来');
+  assert.equal(cfg.autoConfigureLogs, true, '默认自动补齐炉石日志配置并保留备份');
   assert.equal(cfg.mode, 'normal');
   assert.equal(typeof cfg.pollMs, 'number');
   assert.equal(typeof cfg.alertHealth, 'number');
@@ -114,53 +115,32 @@ test('没连上日志时,工具回执给的是怎么把日志打开,不是一句
   assert.match(text, /Power\.log|没有进行中的对局/);
 });
 
-test('扩展页:三盏灯、一块面板、三组配置、一份提示词模板', () => {
+test('扩展页:两盏灯、一块面板、四组配置、一份提示词模板', () => {
   const world = definition.create(fakeContext());
   const ui = world.webUi('zh');
   assert.equal(ui.label, '炉石陪打');
-  assert.equal(ui.lamps.length, 3);
+  assert.equal(ui.lamps.length, 2);
   for (const lamp of ui.lamps) {
     assert.ok(['online', 'loading', 'error', 'offline'].includes(lamp.state), `灯的 state 必须是约定值,现在是 ${lamp.state}`);
   }
 
-  // 2026-10-24:设置页从三组 15 项砍到两组。
-  // 日常要动的开关(自动开口/每回合提一句/关键节点)搬到了面板上 ——
-  // 一个设置页塞十几项,他每次进来都得先找。
-  // （具体项数不再写进注释:加一项就要改一次,而改漏了没人知道。）
-  //
-  // 2026-11-08 多出第三组「复盘日记」:日记存哪要能改(本机 / OneDrive 同步盘),
-  // 那是设置页的事,不该塞进面板。
   assert.equal(ui.config.length, 4);
   assert.equal(ui.config[0].owner, 'world:hearthstone');
   assert.ok(ui.config[0].schema.properties['worlds.hearthstone.logPath'], '要能配日志路径');
+  assert.ok(ui.config[0].schema.properties['worlds.hearthstone.autoConfigureLogs'], '要能开关自动配置炉石日志');
   assert.deepEqual(ui.config.map((g) => g.id), ['hearthstone.connect', 'hearthstone.advanced', 'hearthstone.diary', 'hearthstone.learning']);
   assert.ok(ui.config[3].schema.properties['worlds.hearthstone.learningEnabled'], '学习必须有可见开关');
-  // 核心牌名单是「一次配好」的东西,跟着接入组走。
-  // 机械规则读不出哪张牌是 combo 核心,必须留一个口子让他填。
   assert.ok(ui.config[0].schema.properties['worlds.hearthstone.keepCards'], '要能配核心牌名单');
 
-  // 面板:非自动模式下他唯一的问法就是这一下。
   assert.equal(ui.panels.length, 1);
   assert.equal(ui.panels[0].id, 'main');
   assert.equal(ui.panels[0].defaultOpen, true);
   assert.equal(typeof ui.invoke, 'function', '面板没有数据面就只是个空壳');
 
-  // 第三盏灯是「形象包」。
-  //
-  // 2026-11-14 试过把它做成第二块面板，界面直接报「面板产物中没有 figure，可用面板：main」——
-  // 宿主的 WebUI 是预构建的，面板 id 必须在前端源码里有对应组件才算数。灯不需要构建产物，
-  // `hint` 又是悬停就能看全的纯文本，所以说明改放这里。
-  const figureLamp = ui.lamps.find((l) => l.label === '形象包');
-  assert.ok(figureLamp, '要有「形象包」这盏灯 —— 不然没人知道动作要靠包装');
-  for (const word of ['形象包', '换装', 'data/figures']) {
-    assert.ok(figureLamp.hint.includes(word), `灯的说明里必须提到「${word}」—— 少一个他就装不上`);
-  }
-  // 装包入口要能点到（`/#/dress` 是应用内换装页；斜杠少了宿主会丢弃这条链接）
-  assert.ok(ui.links.some((l) => l.href === '/#/dress'), '要有去换装页的入口');
   assert.equal(ui.promptDocs[0].role, 'envPrompt');
   assert.ok(ui.promptDocs[0].path.endsWith('ENV_PROMPT.md'));
   const varNames = ui.promptDocs[0].vars.map((v) => v.name).sort();
-  assert.deepEqual(varNames, ['hs.deck', 'hs.game', 'hs.mode', 'hs.rules', 'hs.status', 'hs.tracker']);
+  assert.deepEqual(varNames, ['hs.deck', 'hs.game', 'hs.mode', 'hs.recent', 'hs.rules', 'hs.status', 'hs.style', 'hs.tracker']);
 });
 
 test('面板那个按钮真的能切，而且切了会落盘', async () => {

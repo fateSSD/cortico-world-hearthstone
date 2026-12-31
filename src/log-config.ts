@@ -223,17 +223,11 @@ export function ensureLogSizeUnlimited(
   }
 
   try {
-    if (text === null) {
-      // 原本不存在：先写临时文件再改名，避免半截文件被炉石读到。
-      // 目录也缺时先建出来（mac 的偏好目录可能整条不存在；Windows 上安装目录本来就在，
-      // recursive mkdir 对已存在目录是空操作，行为不变）。
-      mkdirSync(dirname(configPath), { recursive: true });
-      const tmp = `${configPath}.tmp`;
-      writeFileSync(tmp, patched.text, 'latin1');
-      renameSync(tmp, configPath);
-    } else {
-      writeFileSync(configPath, patched.text, 'latin1');
-    }
+    // 无论新建还是覆盖，统一走同目录临时文件 + 改名原子写，避免半截配置被炉石读到。
+    mkdirSync(dirname(configPath), { recursive: true });
+    const tmp = `${configPath}.tmp`;
+    writeFileSync(tmp, patched.text, 'latin1');
+    renameSync(tmp, configPath);
   } catch (error) {
     return {
       ...base,
@@ -417,6 +411,7 @@ export function ensurePowerLogging(configPath = logConfigPath()): PowerLogResult
   }
 
   try {
+    mkdirSync(dirname(configPath), { recursive: true });
     const tmp = `${configPath}.tmp`;
     writeFileSync(tmp, patched.text, 'latin1');
     renameSync(tmp, configPath);

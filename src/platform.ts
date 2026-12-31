@@ -2,8 +2,7 @@
  * 平台差异集中在这里。
  *
  * 上游 0.4.2 是 Windows-only 的：默认安装目录是 `C:\Program Files (x86)\Hearthstone`、
- * 日志配置在 `%LOCALAPPDATA%`、播放器进程靠 `tasklist` 看、宿主桌宠包在
- * `…\resources\app\node_modules\cortico-world-desktop-pet`。这些位置在 macOS 上全都不一样。
+ * 日志配置在 `%LOCALAPPDATA%`、播放器进程靠 `tasklist` 看。这些位置在 macOS 上全都不一样。
  *
  * 这里只做三件事，别的什么都不碰：
  *
@@ -19,8 +18,8 @@
  * ## 证据与待验证项
  *
  * - **Windows 一栏是上游 0.4.2 的原文**，一个字节都没改：默认 5 条安装目录、
- *   `%LOCALAPPDATA%\Blizzard\Hearthstone\log.config`、`tasklist /NH /FO CSV` 的进程口径、
- *   宿主包候选序列。Windows 行为等价是硬要求，改这里之前先看平台断言的期望序列。
+ *   `%LOCALAPPDATA%\Blizzard\Hearthstone\log.config`、`tasklist /NH /FO CSV` 的进程口径。
+ *   Windows 行为等价是硬要求，改这里之前先看平台断言的期望序列。
  * - **macOS 的 log.config 路径已真机验证**（2026-11-12 真机验证：Mac / Coopani 0.2.16 / 炉石 37.0.0.0）：
  *   就是 `~/Library/Preferences/Blizzard/Hearthstone/log.config`，炉石确实读它 ——
  *   扩展真机启动时已经实际写入成功（A/B 对照：偏好目录那份生效，安装目录那份不生效）。
@@ -30,7 +29,6 @@
  *   放进偏好目录，炉石的 `Failed to load config file` 依旧出现；放回安装目录才消失。
  *   所以 macOS 的候选**只有安装目录一条**（`installDir` 为空时回落 `/Applications/Hearthstone`）。
  */
-import { accessSync, constants as fsConstants } from 'node:fs';
 import { homedir } from 'node:os';
 import { posix, win32 } from 'node:path';
 
@@ -49,9 +47,6 @@ export interface PlatformContext {
   execPath?: string;
   env?: Record<string, string | undefined>;
 }
-
-/** 宿主桌宠包名。宿主补丁与宿主包定位都要用它。 */
-const PET_PKG = 'cortico-world-desktop-pet';
 
 /** 取该平台对应的 path 实现：按「传入的平台」拼，不按跑代码的机器。 */
 const pathOf = (platform: Platform) => (platform === 'win32' ? win32 : posix);
@@ -134,81 +129,6 @@ export function clientConfigCandidates(
   return installDir.trim() ? [P.join(installDir, 'client.config')] : [];
 }
 
-/** 宿主包候选的注入上下文。 */
-export interface HostPackContext {
-  execPath?: string;
-  env?: Record<string, string | undefined>;
-  home?: string;
-}
-
-/**
- * 宿主桌宠包目录的候选，按可信度排序：环境变量 → 从运行程序逐级往上找 → 常见安装位置。
- *
- * 不只靠 `dirname(process.execPath)`：实测这个值会变。用 `tsx` 手动跑脚本时它指向 node，
- * 真实 core 进程里才是 Coopani 自己的路径。所以从 execPath 往上逐级都试。
- *
- * - win32：候选序列与上游 0.4.2 **逐字节一致**（`<dir>\resources\app\node_modules\<包>`
- *   → `<dir>\node_modules\<包>` 逐级上溯 → `E:/D:/C:/Coopanion` 与 `~/Coopanion`、`~/Desktop/Coopanion`）。
- * - darwin：Coopani 是 mac 应用包，真实路径在
- *   `/Applications/Coopanion.app/Contents/Resources/app/node_modules/cortico-world-desktop-pet`。
- *   Electron 的 `process.execPath` 是 `…/Coopanion.app/Contents/MacOS/Coopanion`，
- *   从它上溯两级到 `…/Contents` 就拼得出 `Contents/Resources/app/...`，所以逐级上溯时
- *   **同时试 `Resources`（mac 大小写）与 `resources`（上游大小写）**，再加上两个应用目录。
- *   （APFS 默认大小写不敏感，但外接盘可能是敏感的，两个都试一遍最省事。）
- */
-export function hostPackCandidates(platform: Platform = process.platform, ctx: HostPackContext = {}): string[] {
-  const P = pathOf(platform);
-  const execPath = ctx.execPath ?? process.execPath;
-  const env = ctx.env ?? process.env;
-  const home = ctx.home ?? homedir();
-
-  const out: string[] = [];
-  const seen = new Set<string>();
-  const push = (raw: string): void => {
-    if (!raw) return;
-    const r = P.resolve(raw);
-    if (!seen.has(r)) {
-      seen.add(r);
-      out.push(r);
-    }
-  };
-
-  const fromEnv = (env.COOPANION_PACK ?? '').trim();
-  if (fromEnv) push(fromEnv);
-
-  let dir = P.dirname(execPath);
-  for (let i = 0; i < 8; i += 1) {
-    if (platform === 'darwin') {
-      push(P.join(dir, 'Resources', 'app', 'node_modules', PET_PKG));
-      push(P.join(dir, 'resources', 'app', 'node_modules', PET_PKG));
-    } else {
-      push(P.join(dir, 'resources', 'app', 'node_modules', PET_PKG));
-    }
-    push(P.join(dir, 'node_modules', PET_PKG));
-    const up = P.dirname(dir);
-    if (up === dir) break;
-    dir = up;
-  }
-
-  if (platform === 'win32') {
-    for (const root of [
-      'E:/Coopanion',
-      'D:/Coopanion',
-      'C:/Coopanion',
-      P.join(home, 'Coopanion'),
-      P.join(home, 'Desktop', 'Coopanion'),
-    ]) {
-      push(P.join(root, 'resources', 'app', 'node_modules', PET_PKG));
-    }
-  } else if (platform === 'darwin') {
-    for (const app of ['/Applications/Coopanion.app', P.join(home, 'Applications', 'Coopanion.app')]) {
-      push(P.join(app, 'Contents', 'Resources', 'app', 'node_modules', PET_PKG));
-      push(P.join(app, 'Resources', 'app', 'node_modules', PET_PKG));
-    }
-  }
-  return out;
-}
-
 /**
  * 「听歌时让路」要看哪些进程。
  *
@@ -249,52 +169,6 @@ export function matchesPeerNames(stdout: string, names: readonly string[], platf
       const base = line.slice(line.lastIndexOf('/') + 1);
       return wanted.some((w) => base === w || base === `${w}.app` || base.startsWith(`${w} `));
     });
-}
-
-/** 宿主补丁可不可打。 */
-export interface HostPatchMode {
-  ok: boolean;
-  /** 不能打的原因（给日志和 `hearthstone.setup` 文案用）。 */
-  reason?: string;
-}
-
-/**
- * 宿主补丁在这台机器上打不打得成。
- *
- * - win32：上游没有预检（直接读改写，失败由 `patchHost` 的 try/catch 兜），保持原样。
- * - darwin：Coopani.app 是 adhoc 签名、正常是属主可写，**允许打**（改的是包内文件，
- *   不会触发 Gatekeeper 重新校验 —— 但要让使用者知道改的是应用包里面，所以配
- *   `hostPatchNote()` 一起用）。目标不可写时返回明确原因，让上层按降级处理而不是报异常。
- */
-export function hostPatchMode(
-  platform: Platform = process.platform,
-  packDir?: string | null,
-): HostPatchMode {
-  if (platform === 'win32') return { ok: true };
-  if (!packDir) {
-    return { ok: false, reason: '找不到宿主桌宠包（Coopani.app 不在常见位置）—— 手牌禁行带那几套补丁打不上' };
-  }
-  try {
-    accessSync(packDir, fsConstants.W_OK);
-  } catch (error) {
-    const detail = error instanceof Error ? error.message : String(error);
-    return {
-      ok: false,
-      reason: `Coopani.app 包内文件不可写（${packDir}）：${detail} —— 扩展不能越过权限改宿主，动作补丁按降级跳过`,
-    };
-  }
-  return { ok: true };
-}
-
-/**
- * 「改的是哪儿」的补充说明。
- *
- * Windows 上宿主就装在普通目录里，不用解释；macOS 上改的是 `Coopani.app` **包内的文件**，
- * 不说清楚使用者会以为是改了他自己的东西，或者以为是扩展装坏了。
- */
-export function hostPatchNote(platform: Platform = process.platform): string {
-  if (platform === 'win32') return '';
-  return '（改的是 Coopani.app 包内文件。）';
 }
 
 /**

@@ -2,11 +2,11 @@
   "name": "cortico-world-hearthstone",
   "version": "2.1.3",
   "type": "module",
-  "description": "炉石陪打（需 Coopani 0.2.22+｜QQ 群 284525159）。只读本地 Power.log，自动识别传统对战与单人酒馆战棋。传统对战看血甲、场攻、斩杀和双边记牌，窄窗可直接切换双方牌表。「我的卡组」可逐套保存打法，笔记每局手选，记牌代码另选。本地对局学习默认开启，可暂停或清空。战棋可看本数、金币、商店、机制和交战历史，仅陪打。",
+  "description": "炉石传说双模式桌宠陪打（需 Coopani 0.2.22+）：100% 只读本地 Power.log，自动识别传统对战（天梯/竞技场）与 8 人单人酒馆战棋。支持血甲斩杀核算、双边记牌器、逐套卡组打法笔记、本地对局学习与复盘日记，以及 12,800+ 离线双模式卡库。",
   "author": {
     "name": "Mr.Q",
     "email": "623263325@qq.com",
-    "url": "mailto:623263325@qq.com?subject=%E7%82%89%E7%9F%B3%E9%99%AA%E6%89%93%E6%89%A9%E5%B1%95%20%C2%B7%20%E5%8F%8D%E9%A6%88"
+    "url": "https://github.com/fateSSD/cortico-world-hearthstone"
   },
   "bugs": {
     "email": "623263325@qq.com",
@@ -40,16 +40,25 @@
     "tags": [
       "game",
       "companion",
-      "external-setup"
+      "external-setup",
+      "internet",
+      "high-cost"
+    ],
+    "screenshots": [
+      "assets/screenshots/01-overview.webp",
+      "assets/screenshots/02-constructed.webp",
+      "assets/screenshots/03-battlegrounds.webp",
+      "assets/screenshots/04-decks-learning.webp",
+      "assets/screenshots/05-readonly-safe.webp"
     ],
     "locales": {
       "en": {
         "displayName": "Hearthstone Companion",
-        "description": "Hearthstone Companion 2.1 with local Constructed match learning enabled by default (Coopani 0.2.22+ · QQ group 284525159): read-only Power.log watcher now supporting both Constructed (Ranked/Arena) and 8-player solo Battlegrounds, switching cleanly per match while pausing safely in unsupported modes like Duos. Save strategy notes per deck and select one each game for on-demand use. Set tracker codes separately. The narrow panel switches between your remaining cards and observed opponent plays. Constructed tracks heroes, board, hand, lethal math, deck trackers and post-game diary; Battlegrounds tracks hero picks, minion pool, tier, gold, tavern shop, declarative season mechanics (anomalies, trinkets, quests, buddies, timewarped taverns), pre-combat opponent boards, and combat results — with mid-game cold replay, reconnect gap disclosure, and a 3-layer offline card catalog (`hs_lookup_card`). Read-only; auto-play is disabled in Battlegrounds, and the bundled figure pack can be installed in one click from the extension panel into `data/figures/`."
+        "description": "A desktop companion that watches your Hearthstone matches alongside you by reading local `Power.log` files—never touching game memory, never injecting processes, and never simulating mouse or keyboard input. It detects Constructed (Ranked/Arena) and 8-player solo Battlegrounds automatically, switching overlays per game and pausing safely in unsupported modes such as Duos.\n\n- **Dual-Mode Live Awareness**: Tracks hero health, armor, mana, board, hand, and lower-bound lethal math in Constructed; tracks hero picks, minion tribes, tavern tier, gold, shop cards, declarative season mechanics (anomalies, trinkets, quests, buddies, timewarped taverns), pre-combat opponent boards, and placements in Battlegrounds.\n- **Two-Sided Deck Tracker & Strategy Notes**: Import Blizzard deck codes, switch between your remaining deck and observed opponent plays in compact view, search public ladder lists for opponent archetypes, and save per-deck strategy notes that you opt into each match.\n- **Local Match Learning & Post-Game Diary**: Learns your constructed play preferences locally (enabled by default; pause or clear anytime) and writes structured turn-by-turn match summaries and diary reflections.\n- **Offline Dual-Mode Card Catalog & Cold Replay**: Ships with a 12,800+ entry offline catalog (`hs_lookup_card`) with optional hot-cache sync and mid-game reconnect replay with honest gap disclosure.\n- **Transparent Boundaries & Disclosures**:\n  - *Network*: Opponent deck search queries the public Firestone constructed stats CDN (`static.zerotoheroes.com`); optional remote catalog hot-sync (`cardCatalogMetaUrl`) and second-opinion LLM calls (`llmAdvice`, off by default) are strictly opt-in.\n  - *Game Log Setup*: On first start, `autoConfigureLogs` (on by default, toggleable in settings) enables `[Power]` logging in Hearthstone's `log.config` and lifts the 10 MB cap in `client.config`, keeping `.bak` backups before editing.\n  - *Cross-World Read*: When local match learning is enabled, this extension reads `desktop-pet` spoken lines read-only via the host's standard `host.store.range` API to check whether advice was voiced; it does not depend on or call the `desktop-pet` module.\n\nRequires Coopanion 0.2.22+ (Windows / macOS). Feedback and bug reports: GitHub Issues."
       },
       "zh": {
         "displayName": "炉石陪打",
-        "description": "陪打炉石 2.1 双模式版，传统对战支持本地对局学习，默认开启，可暂停或清空（需 Coopani 0.2.22 以上，反馈 QQ 群 284525159）：只读本地 `Power.log` 日志，自动切换**传统对战（天梯/竞技场）**与**酒馆战棋（8 人单人模式）**。\n\n**我的卡组** 可逐套保存打法笔记，每局手选后陪打模型可按需读取。记牌代码另选。窄窗首屏可直接切换我方剩余和对手已出。\n\n**传统对战**：实时看双方血甲、场面、手牌、水晶与斩杀下界，带双边多卡组记牌器（支持联网搜主流对手卡组）、出牌立场档案与逐局复盘日记。\n\n**酒馆战棋**：实时看选英雄与本局可用种族、酒馆等级与升本费、金币、商店随从/法术、三连/机制多选一弹窗，以及由 `bg_season_rules.json` 声明式驱动的三类赛季机制槽位（畸变、饰品、任务、伙伴、时空扭曲酒馆等）；开战前精准截帧对手阵容存进交战历史，战后报胜负伤血与最终排名。\n\n**中途接入与断线恢复**：局中启动自动静默冷回放追平当前局面（不刷历史屏）；支持进程内与客户端重启重连，并诚实披露缺失交战记录；双打/佣兵等未支持模式主动暂停解析。\n\n**三层本地双模式卡库**：内嵌瘦身词典（`Build 260747`，战棋 5041 + 传统 7794 条）支持热缓存包与 `{dataDir}/hearthstone-cards/mods/bg_season_override.json` 首日应急补丁覆写，`hs_lookup_card` 支持「铜须」「瑞文」等别名查卡。\n\n**红线与面板**：不碰游戏进程与内存、不内置胜率模拟；第一次启动会自动补齐 `Power.log`（含 `Verbose=true`）并关闭 10MB 上限；扩展面板已同步接入战棋实时状态、问询按钮、禁代打保护与一键安装对局形象包至 `data/figures/`。"
+        "description": "让桌面伴侣坐在桌边陪你打炉石：100% 只读本地 `Power.log` 对局日志，不碰游戏进程与内存、不注入、不内置键鼠操作。开局自动识别**传统对战（天梯/竞技场）**与**酒馆战棋（8 人单人模式）**并切换视角，双打/佣兵等未支持模式自动暂停解析（需 Coopani 0.2.22+，支持 Windows / macOS）。\n\n- **双模式实时局面与算账**：传统对战实时追踪血甲、水晶、手牌、场面交换与斩杀下界；酒馆战棋实时追踪选英雄、种族池、酒馆本数与金币商店、声明式赛季机制槽位（畸变/饰品/任务/伙伴/时空扭曲酒馆等）、战前对手阵容截帧与战后结算。\n- **双边记牌器与我的卡组笔记**：导入暴雪卡组代码查看剩余牌库与抽牌概率，窄窗首屏直接切换我方剩余与对手已出，支持面板一键联网匹配主流对手卡组；「我的卡组」可逐套保存打法笔记并按局手选供模型按需读取。\n- **本地对局学习与复盘日记**：默认开启传统对战本地学习（随时可暂停或清空），归纳你的出牌偏好与路线胜率，赛后自动归档时间线与复盘日记。\n- **12,800+ 离线卡库与断线冷回放**：内嵌战棋 5,041 + 传统 7,794 条双模式卡库（支持「铜须」「瑞文」等别名查卡与首日覆写补丁），中途接入或断线重连自动静默冷回放追平局面并诚实披露缺口。\n- **100% 只读安全与透明边界**：\n  - **联网说明**：面板「搜卡组」请求 Firestone 公开构筑统计 CDN（`static.zerotoheroes.com`）；远端卡库热同步（`cardCatalogMetaUrl`）与模型第二意见（`llmAdvice`）均默认关闭、按需启用。\n  - **日志自动配置**：首次启动在 `autoConfigureLogs` 开启时（默认开，可在设置关闭）会自动补齐炉石 `log.config`（`[Power]` 含 `Verbose=true`）并关闭 `client.config` 的 10MB 上限，改前自动留存 `.bak` 备份。\n  - **跨 World 只读事件**：开启本地对局学习时，仅通过宿主标准 `host.store.range` 只读对照 `desktop-pet` 已播报台词以评估建议采纳情况，不依赖也不调用 `desktop-pet` 扩展模块。\n\n反馈与交流：QQ 群 284525159 / GitHub Issues。"
       }
     },
     "webUiClient": "webui/panel.js",
@@ -58,7 +67,8 @@
   "files": [
     "src",
     "webui",
-    "assets",
+    "assets/icon.png",
+    "assets/screenshots",
     "CHANGELOG.md",
     "ENV_PROMPT.md",
     "README.md",

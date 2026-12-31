@@ -12,7 +12,7 @@ const readEnv = (name) => {
   const m = new RegExp(`^[ \\t]*${name}[ \\t]*=[ \\t]*(\\S+)`, 'm').exec(readFileSync(envFile, 'utf8'));
   return m ? m[1] : '';
 };
-const key = pickKey(readEnv, ['CORTICO_HEARTHSTONE_DEEPSEEK_API_KEY', 'CORTICO_BROWSER_DEEPSEEK_API_KEY']);
+const key = pickKey(readEnv, ['CORTICO_HEARTHSTONE_DEEPSEEK_API_KEY', 'DEEPSEEK_API_KEY']);
 console.log('拿到密钥:', key ? `是(${key.slice(0, 5)}… 共 ${key.length} 字符)` : '否');
 
 const lines = readFileSync('C:/Program Files (x86)/Hearthstone/Logs/Hearthstone_2026_10_22_22_47_52/Power.log', 'utf8')

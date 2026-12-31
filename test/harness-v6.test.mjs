@@ -456,12 +456,15 @@ test('第二轮复审（H13/H15/H16）：arena 清空拦截在途 generate 写�
   const dir = mkdtempSync(join(tmpdir(), 'hs-r2-'));
   const origFetch = globalThis.fetch;
   try {
-    // H15：package.json 不再写启动时自动安装形象包，统一改为面板点击安装
+    // H15：已从公开包彻底剥离内置形象包，中英简介不再包含写入 data/figures/ 的表述，并透明披露联网、日志配置与只读事件对照
     const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
-    assert.doesNotMatch(pkg.cortico.locales.en.description, /installed into data\/figures\/ at startup/);
-    assert.doesNotMatch(pkg.cortico.locales.zh.description, /启动时自动装进 data\/figures\//);
-    assert.match(pkg.cortico.locales.en.description, /extension panel/);
-    assert.match(pkg.cortico.locales.zh.description, /扩展面板/);
+    assert.doesNotMatch(pkg.cortico.locales.en.description, /data\/figures\//);
+    assert.doesNotMatch(pkg.cortico.locales.zh.description, /data\/figures\//);
+    assert.doesNotMatch(pkg.cortico.locales.en.description, /QQ/i);
+    assert.match(pkg.cortico.locales.en.description, /autoConfigureLogs/);
+    assert.match(pkg.cortico.locales.zh.description, /autoConfigureLogs/);
+    assert.match(pkg.cortico.locales.en.description, /desktop-pet/);
+    assert.match(pkg.cortico.locales.zh.description, /desktop-pet/);
 
     // H13：在途 generate 遇 arena.clear() 时只 reportUsage 记账，绝不写回 arenaPlan 与磁盘
     const usages = [];
