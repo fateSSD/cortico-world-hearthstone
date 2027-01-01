@@ -58,6 +58,40 @@ const EN: HearthstoneText = {
   modeNormal: 'Commentary: speak up when something happens.',
 };
 
+const CLASSES: Record<string, string> = {
+  德鲁伊: 'Druid', 猎人: 'Hunter', 法师: 'Mage', 圣骑士: 'Paladin', 牧师: 'Priest', 潜行者: 'Rogue',
+  萨满: 'Shaman', 术士: 'Warlock', 战士: 'Warrior', 恶魔猎手: 'Demon Hunter', 死亡骑士: 'Death Knight', 中立: 'Neutral',
+};
+export function panelClass(cls: string, en: boolean): string {
+  return en && Object.hasOwn(CLASSES, cls) ? CLASSES[cls] : cls;
+}
+
+export const BG_PHASE_EN = {
+  HERO_SELECT: 'Hero selection', RECRUIT: 'Recruit', COMBAT: 'Combat', GAME_OVER: 'Game over',
+};
+
+const TRIBES: Record<string, string> = {
+  野兽: 'Beast', 恶魔: 'Demon', 龙: 'Dragon', 元素: 'Elemental', 机械: 'Mech', 鱼人: 'Murloc',
+  纳迦: 'Naga', 海盗: 'Pirate', 野猪人: 'Quilboar', 亡灵: 'Undead', 全部: 'All',
+};
+export function tribeEn(tribe: string): string {
+  return Object.hasOwn(TRIBES, tribe) ? TRIBES[tribe] : tribe;
+}
+
+const SLOT_STATUS: Record<string, string> = {
+  已装备: 'Equipped', 已激活: 'Active', 已在场: 'On board', 未解锁: 'Locked', 已完成: 'Complete',
+  进行中: 'In progress', 已就绪: 'Ready', 已结束: 'Ended', 本回合开启: 'Opens this turn',
+};
+export function slotStatusEn(status: string): string {
+  if (Object.hasOwn(SLOT_STATUS, status)) return SLOT_STATUS[status];
+  const stats = /^身材 (\d+\/\d+) · (.+)$/.exec(status);
+  if (stats) return `Stats ${stats[1]} · ${slotStatusEn(stats[2])}`;
+  return status.replace(/^解锁需 (\d+) 金币$/, 'Unlock for $1 gold')
+    .replace(/^进度 (\d+\/\d+)$/, 'Progress $1').replace(/^剩余 (\d+)$/, 'Remaining $1')
+    .replace(/^进行中（扭曲币 (\d+)）$/, 'In progress ($1 Timewarped Coins)')
+    .replace(/^还剩 (\d+) 回合$/, 'Turns left $1');
+}
+
 export function hearthstoneText(language?: string): HearthstoneText {
   return language === 'zh' ? ZH : EN;
 }

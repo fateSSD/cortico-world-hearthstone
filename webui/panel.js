@@ -32,6 +32,11 @@ const TEXT = {
     asking: '问一下…',
     sent: '已发送分析请求',
     noGame: '现在没有进行中的对局',
+    loadingMatch: '正在读取对局',
+    waitingStats: '回合、英雄与水晶数据齐备后可分析',
+    nameLimit: '请使用 60 字以内的单行名称。',
+    damaged: '检测到不完整字符，请核对原稿。',
+    selfPlayUnsupported: '当前为未支持模式，暂不支持代打操作。',
     ended: '这局已经结束',
     watch: '日志在跟进',
     noLog: '没找到对局日志',
@@ -64,6 +69,8 @@ const TEXT = {
     learningStat: (n, p, st) => `已学 ${n} 局 · 达标偏好 ${p} · 策略 ${st}`,
     bgHero: '英雄',
     bgTier: '酒馆',
+    bgCost: (tier, cost) => `${tier}本 (${cost}币)`,
+    tribes: '种族：', mechanics: '机制：', revealed: '明牌', shuffled: '洗',
     bgGold: '金币',
     bgBoard: '阵容',
     bgOpp: '下轮',
@@ -167,6 +174,11 @@ const TEXT = {
     asking: 'Asking…',
     sent: 'Request sent',
     noGame: 'No match in progress',
+    loadingMatch: 'Reading match data',
+    waitingStats: 'Analysis needs turn, hero and mana data',
+    nameLimit: 'Use a single line of up to 60 characters.',
+    damaged: 'Incomplete character detected. Check the original text.',
+    selfPlayUnsupported: 'Auto-play is unavailable in this unsupported mode.',
     ended: 'Match over',
     watch: 'Watching the log',
     noLog: 'No game log found',
@@ -199,6 +211,8 @@ const TEXT = {
     learningStat: (n, p, st) => `${n} games learned · ${p} preferences · ${st} routes`,
     bgHero: 'Hero',
     bgTier: 'Tier',
+    bgCost: (tier, cost) => `${tier} (${cost} gold)`,
+    tribes: 'Tribes: ', mechanics: 'Mechanics: ', revealed: 'Revealed', shuffled: 'Shuffled',
     bgGold: 'Gold',
     bgBoard: 'Board',
     bgOpp: 'Next',
@@ -217,7 +231,7 @@ const TEXT = {
     ladderStandard: 'Standard',
     ladderWild: 'Wild',
     ladderTwist: 'Twist',
-    rankPlaceholder: 'e.g. 钻5 2星 / 传说 #800',
+    rankPlaceholder: 'e.g. Diamond 5 2* / Legend #800',
     saveRank: 'Save rank',
     arenaUnder: 'Underground (12-3)',
     arenaNormal: 'Arena (5-2)',
@@ -252,6 +266,9 @@ const TEXT = {
       reasons: {
         '等待构筑对局': 'Waiting for a constructed game', '本局未选择笔记': 'No notes selected this game',
         '等待确认我方身份和职业': 'Waiting for your side and class', '日志停写，已暂停参考': 'Paused · stale log',
+        '这套牌还没有笔记': 'No notes on this deck yet', '本局牌面尚未确认': 'Board cards not confirmed yet',
+        '职业尚未识别': 'Hero class not detected yet', '职业与本局不符': 'Deck class does not match this game',
+        '赛制与本局不符': 'Deck format does not match this game', '本局已见牌与卡组不符或卡表不全': 'Observed cards conflict with this deck',
       },
     },
     oppTrackerTitle: 'Opp Tracker',
@@ -283,6 +300,20 @@ const TEXT = {
     highlanderReady: 'No Dupes',
   },
 };
+
+// shortcut: 旧浏览器按码点回退，最低版本支持 Segmenter 后可移除回退。
+function clipMessage(value, limit) {
+  if (value.length <= limit) return value;
+  const parts = typeof Intl.Segmenter === 'function'
+    ? new Intl.Segmenter(undefined, { granularity: 'grapheme' }).segment(value) : value;
+  let end = 0;
+  for (const part of parts) {
+    const length = (typeof part === 'string' ? part : part.segment).length;
+    if (end + length > limit) break;
+    end += length;
+  }
+  return value.slice(0, end);
+}
 
 function text(lang) {
   return lang && String(lang).startsWith('en') ? TEXT.en : TEXT.zh;
@@ -472,7 +503,6 @@ function createDeckLibrary(ctx, invoke, apply, showPage) {
   };
   const name = el(doc, 'input', 'hs-input');
   name.placeholder = t.nameHint;
-  name.maxLength = 60;
   const code = el(doc, 'textarea', 'hs-input hs-deck-ta');
   code.placeholder = t.codeHint;
   code.rows = 2;
@@ -606,11 +636,13 @@ function createDeckLibrary(ctx, invoke, apply, showPage) {
     const record = saved();
     const stale = draft?.id && draft.revision !== record?.revision;
     const active = record && record === selected;
+    const longName = name.value.trim().length > 60;
     const long = note.value.length > 1200;
+    const warning = [longName && words.nameLimit, long && t.limit].filter(Boolean).join(' · ');
     const edited = dirty();
-    meter.textContent = `${long ? t.limit + ' · ' : edited ? t.unsaved + ' · ' : ''}${note.value.length} / 1200`;
-    meter.classList.toggle('is-over', long);
-    save.disabled = !draft || long || !edited || Boolean(stale);
+    meter.textContent = `${warning ? warning + ' · ' : edited ? t.unsaved + ' · ' : ''}${note.value.length} / 1200`;
+    meter.classList.toggle('is-over', Boolean(warning));
+    save.disabled = !draft || Boolean(warning) || !edited || Boolean(stale);
     revert.disabled = !edited && !stale;
     remove.hidden = !record;
     remove.disabled = Boolean(stale);
@@ -884,7 +916,6 @@ function mount(ctx) {
     form.hidden = true;
     const nameInput = el(doc, 'input', 'hs-input');
     nameInput.placeholder = t.deckNamePlaceholder;
-    nameInput.maxLength = 60;
     const ta = el(doc, 'textarea', 'hs-input hs-deck-ta');
     ta.rows = 3;
     ta.placeholder = t.deckPlaceholder;
@@ -896,8 +927,14 @@ function mount(ctx) {
 
     importBtn.addEventListener('click', () => {
       form.hidden = !form.hidden;
-      msg.textContent = '';
+      if (!submitBtn.disabled) msg.textContent = '';
       if (!form.hidden) nameInput.focus();
+    }, { signal: ctx.signal });
+
+    nameInput.addEventListener('input', () => {
+      const long = nameInput.value.trim().length > 60;
+      setMsg(msg, long ? t.nameLimit : '', long);
+      submitBtn.disabled = long;
     }, { signal: ctx.signal });
 
     submitBtn.addEventListener('click', async () => {
@@ -1087,28 +1124,32 @@ function mount(ctx) {
   }, { signal: ctx.signal });
   footer.append(group);
 
+  let selfPlayPending = false;
+  let selfPlayResult;
+  function renderSelfPlay() {
+    const blocked = latestGameMode === 'unsupported' ? t.selfPlayUnsupported
+      : latestGameMode === 'battlegrounds' ? t.selfPlayBgNote : '';
+    selfPlayBtn.disabled = selfPlayPending || Boolean(blocked);
+    selfPlayNote.textContent = blocked || selfPlayResult?.message || t.selfPlayNote;
+    selfPlayNote.classList.toggle('is-ok', !blocked && selfPlayResult?.ok === true);
+    selfPlayNote.classList.toggle('is-bad', !blocked && selfPlayResult?.ok === false);
+  }
   selfPlayBtn.addEventListener('click', async () => {
     if (selfPlayBtn.disabled) return;
-    selfPlayBtn.disabled = true;
+    selfPlayPending = true;
+    renderSelfPlay();
     try {
       const res = await invoke('selfplay', []);
-      if (res && res.ok === false) {
-        selfPlayNote.textContent = res.message || t.selfPlayBgNote;
-        selfPlayNote.classList.add('is-bad');
-      } else {
-        selfPlayNote.textContent = t.selfPlaySent;
-        selfPlayNote.classList.add('is-ok');
-      }
+      selfPlayResult = res?.ok === false ? { ok: false, message: res.message || t.selfPlayFail }
+        : { ok: true, message: t.selfPlaySent };
     } catch {
-      selfPlayNote.textContent = t.selfPlayFail;
-      selfPlayNote.classList.add('is-bad');
+      selfPlayResult = { ok: false, message: t.selfPlayFail };
     }
-    // 5 秒后恢复原样 —— 提示留在那儿会变成一块「已经叫过了」的死状态，
-    // 下一局他想再叫一次时会以为按钮坏了。
+    renderSelfPlay();
     ctx.timeout(() => {
-      selfPlayBtn.disabled = latestGameMode === 'battlegrounds' || latestGameMode === 'unsupported';
-      selfPlayNote.textContent = latestGameMode === 'battlegrounds' ? t.selfPlayBgNote : t.selfPlayNote;
-      selfPlayNote.classList.remove('is-ok', 'is-bad');
+      selfPlayPending = false;
+      selfPlayResult = null;
+      renderSelfPlay();
     }, 5000);
   }, { signal: ctx.signal });
 
@@ -1278,7 +1319,7 @@ function mount(ctx) {
       const hpText = bg.phase === 'HERO_SELECT' && !bg.hp ? '—' : bg.armor ? `${bg.hp}+${bg.armor}` : String(bg.hp);
       stats.append(
         cell(bg.heroName || t.bgHero, hpText),
-        cell(t.bgTier, `${bg.tier}本 (${bg.upgradeCost}币)`),
+        cell(t.bgTier, t.bgCost(bg.tier, bg.upgradeCost)),
         cell(t.bgGold, `${bg.goldCurrent}/${bg.goldMax}`),
         cell(t.bgBoard, `${bg.boardCount}/7`),
       );
@@ -1286,9 +1327,9 @@ function mount(ctx) {
         stats.append(cell(t.bgOpp, bg.nextOpponent));
       }
       const metaBits = [
-        bg.tribes.length ? `种族：${bg.tribes.join('·')}` : '',
+        bg.tribes?.length ? t.tribes + bg.tribes.join(' · ') : '',
         bg.boardSummary,
-        bg.mechanics.length ? `机制：${bg.mechanics.join('；')}` : '',
+        bg.mechanics?.length ? t.mechanics + bg.mechanics.join(' · ') : '',
         bg.syncWarning || '',
         status.stalledReason || '',
       ].filter(Boolean);
@@ -1299,7 +1340,7 @@ function mount(ctx) {
     }
     if (!status.me || !status.foe) {
       threat.hidden = false;
-      threatText.textContent = status.ended ? t.endedAskHint : t.idleAskHint;
+      threatText.textContent = status.ended ? t.endedAskHint : status.gameMode === 'constructed' ? t.waitingStats : t.idleAskHint;
       threat.classList.add('is-muted');
       const msg = status.gameMode === 'unsupported'
         ? [t.unavailable, status.stalledReason, status.configProblem].filter(Boolean).join('\n')
@@ -1316,13 +1357,13 @@ function mount(ctx) {
     const me = status.me;
     const foe = status.foe;
     threat.hidden = false;
-    threatText.textContent = status.ended ? t.endedAskHint : t.threat(foe.minions, foe.boardAttack);
+    threatText.textContent = status.ended ? t.endedAskHint : me.mana == null ? t.waitingStats : t.threat(foe.minions, foe.boardAttack);
     threat.classList.toggle('is-danger', !status.ended && foe.boardAttack >= me.hp + me.armor);
     threat.classList.toggle('is-muted', Boolean(status.ended));
     stats.append(
       cell(t.me, me.hp, 'heart', me.armor),
       cell(t.foe, foe.hp, 'heart', foe.armor),
-      cell(t.mana, `${me.mana}/${me.manaMax}`, 'mana'),
+      cell(t.mana, me.mana == null ? '—' : `${me.mana}/${me.manaMax}`, 'mana'),
       cell(t.hand, me.hand, 'cards'),
     );
     if (status.stalledReason) {
@@ -1355,7 +1396,7 @@ function mount(ctx) {
             : t.logWait;
     const label = status.modeLabel || (active ? t.live : idleLabel);
     const headline = active ? t.turn(status.turn)
-      : status.gameMode === 'unsupported' ? label : idleTitle;
+      : status.gameMode === 'constructed' ? t.loadingMatch : status.gameMode === 'unsupported' ? label : idleTitle;
     const modeParts = [];
     if (label && label !== headline && (active || status.gameMode === 'unsupported' || Boolean(status.modeLabel))) {
       modeParts.push(label);
@@ -1365,7 +1406,7 @@ function mount(ctx) {
     mode.textContent = modeLine;
     mode.hidden = !modeLine;
     turn.textContent = headline;
-    who.textContent = !active ? '' : status.ended ? t.ended : status.bg?.phaseZh || (status.myTurn ? t.myTurn : t.foeTurn);
+    who.textContent = !active ? '' : status.ended ? t.ended : status.bg?.phaseLabel || status.bg?.phaseZh || (status.myTurn ? t.myTurn : t.foeTurn);
     chip(!active || status.ended ? 'off' : status.myTurn ? 'on' : 'idle');
     const hasAlert = Boolean(status.stalledReason || status.configProblem || status.waitingRestart || missingFile);
     statusChip.textContent = status.stalledReason
@@ -1380,7 +1421,7 @@ function mount(ctx) {
     statusChip.dataset.alert = hasAlert ? '1' : '0';
     // 正常对局时模式已放在横幅中，顶栏状态胶囊仅在异常/告警时显现，避免重复标题。
     statusChip.hidden = !hasAlert;
-    brief.textContent = [turn.textContent, who.textContent, status.me && t.mana + ' ' + status.me.mana + ' / ' + status.me.manaMax].filter(Boolean).join('  ·  ');
+    brief.textContent = [turn.textContent, who.textContent, status.me?.mana != null && t.mana + ' ' + status.me.mana + ' / ' + status.me.manaMax].filter(Boolean).join('  ·  ');
 
     // 诊断区：停写原因优先、保留正常回合文案、单独去重展示 configProblem，绝不被回合文案覆盖。
     const diagParts = [];
@@ -1469,6 +1510,7 @@ function mount(ctx) {
       const at = (item.at || '').slice(11, 16);
       li.append(el(doc, 'span', 'hs-thoughts-at', at));
       li.append(el(doc, 'span', 'hs-thoughts-text', item.text || ''));
+      if (/[\uD800-\uDFFF\uFFFD]/u.test(item.text)) li.append(el(doc, 'span', 'hs-note', t.damaged));
       ul.append(li);
     }
     thoughtsRow.append(ul);
@@ -1597,7 +1639,7 @@ function mount(ctx) {
       }
     } else if (!hand) tags.push(t.publicCards);
     if (!mine) {
-      tags.push(`${t.hand} ${tr.oppHandCount || '—'} / ${t.deck} ${tr.oppDeckCount ?? '—'}`);
+      tags.push(`${t.hand} ${tr.oppHandCount ?? '—'} / ${t.deck} ${tr.oppDeckCount ?? '—'}`);
       if (tr.oppSecrets > 0) tags.push(t.secretsCount(tr.oppSecrets));
     }
     const differs = remaining && source !== 'none' && total != null && rows.reduce((sum, row) => sum + row.left, 0) !== total;
@@ -1618,10 +1660,10 @@ function mount(ctx) {
       if (hand) {
         // 暗牌只有槽位、来源和滞留。推断的硬币不能标成明牌。
         const sourceText = p.created ? t.oppCreated + (p.creatorName ? ` (${p.creatorName})` : '') : t.oppDraw;
-        const label = p.revealedName ? `${p.revealedName} [明牌]` : p.isCoin ? t.oppGuess : `T${p.enteredTurn} ${sourceText}`;
+        const label = p.revealedName ? `${p.revealedName} [${t.revealed}]` : p.isCoin ? t.oppGuess : `T${p.enteredTurn} ${sourceText}`;
         trackerList.append(rowNode(null, `#${p.slot} ${label}`, t.heldTurns(p.age)));
       } else if (remaining) {
-        const node = rowNode(p.cost, p.extraCreated ? p.name + ' [洗]' : p.name, `×${p.left}`);
+        const node = rowNode(p.cost, p.extraCreated ? `${p.name} [${t.shuffled}]` : p.name, `×${p.left}`);
         if (!differs && p.prob > 0 && total > 0) {
           const odds = el(doc, 'span', 'hs-odds', `${Math.round(p.prob * 100)}%`);
           odds.title = t.drawOdds;
@@ -1730,13 +1772,9 @@ function mount(ctx) {
     renderVoice(payload.status);
     renderThoughts(payload.status.thoughts);
     if (payload.advice !== undefined) renderAdvice(payload.advice);
-    canAsk = !payload.status.ended && Boolean(payload.status.tracker?.inGame || payload.status.bg);
+    canAsk = !payload.status.ended && Boolean((payload.status.tracker?.inGame && payload.advice) || payload.status.bg);
     button.disabled = busy || !canAsk;
-    const isBgOrUnsup = latestGameMode === 'battlegrounds' || latestGameMode === 'unsupported';
-    selfPlayBtn.disabled = isBgOrUnsup;
-    if (!selfPlayNote.classList.contains('is-ok') && !selfPlayNote.classList.contains('is-bad')) {
-      selfPlayNote.textContent = latestGameMode === 'battlegrounds' ? t.selfPlayBgNote : t.selfPlayNote;
-    }
+    renderSelfPlay();
   };
 
   let learningClearArmed = false;
@@ -1776,7 +1814,7 @@ function mount(ctx) {
       if (res && res.needConfirm) {
         learningClearArmed = true;
         learningClearBtn.textContent = t.learningConfirm;
-        if (res.message) learningMsg.textContent = String(res.message).slice(0, 160);
+        if (res.message) learningMsg.textContent = clipMessage(String(res.message), 160);
         learningClearTimer?.dispose();
         learningClearTimer = ctx.timeout(() => { learningClearArmed = false; learningClearBtn.textContent = t.learningClear; }, 30000);
       }

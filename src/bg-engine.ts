@@ -125,6 +125,7 @@ export interface BgBoardState {
   hand: BgCardItem[];
   shop: BgCardItem[];
   nextOpponent: {
+    cardId?: string;
     heroName: string;
     tavernTier?: number;
     health?: number;
@@ -1511,6 +1512,7 @@ export class BattlegroundsEngine {
         const met = Object.values(this.opponentHistory).find((v) => v.playerId === nextPid)
           ?? this.opponentHistory[oppName];
         nextOpponent = {
+          cardId: oppHero.cardId,
           heroName: oppName,
           tavernTier: numTag(oppHero.tags, 'PLAYER_TECH_LEVEL', 0) || undefined,
           health: this.entityTotalHp(oppHero),

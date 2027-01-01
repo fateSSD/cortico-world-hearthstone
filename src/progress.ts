@@ -113,9 +113,20 @@ export function isRankedMeta(meta?: Partial<GameMeta>): boolean {
   return (meta?.gameType ?? '').toUpperCase() === 'GT_RANKED';
 }
 
-export function formatModeLabel(meta?: Partial<GameMeta>): string {
+export function formatModeLabel(meta?: Partial<GameMeta>, en = false): string {
   const g = (meta?.gameType ?? '').toUpperCase();
   const f = (meta?.formatType ?? '').toUpperCase();
+  if (en) {
+    const format = f === 'FT_WILD' ? 'Wild' : f === 'FT_TWIST' ? 'Twist' : f === 'FT_STANDARD' ? 'Standard' : '';
+    if (g === 'GT_RANKED') return (format || 'Standard') + ' Ranked';
+    if (g === 'GT_CASUAL') return [format, 'Casual'].filter(Boolean).join(' ');
+    if (g === 'GT_ARENA') return 'Arena';
+    if (g === 'GT_UNDERGROUND_ARENA') return 'Underground Arena';
+    if (g === 'GT_VS_FRIEND') return 'Friendly';
+    if (g === 'GT_TAVERNBRAWL' || g.startsWith('GT_FSG_BRAWL')) return 'Tavern Brawl';
+    if (g === 'GT_VS_AI') return 'Practice';
+    return format;
+  }
   const fmt = f === 'FT_WILD' ? '狂野' : f === 'FT_TWIST' ? '幻变' : f === 'FT_STANDARD' ? '标准' : '';
   if (g === 'GT_RANKED') return `${fmt || '标准'}天梯`;
   if (g === 'GT_UNDERGROUND_ARENA') return '地下竞技场';

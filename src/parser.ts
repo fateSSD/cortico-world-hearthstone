@@ -356,6 +356,7 @@ export interface SideState {
   fatigue: number;
   mana: number;
   manaMax: number;
+  manaKnown?: boolean;
   overload: number;
   handCount: number;
   /** 场上随从提供的法术伤害加成合计(光环式,直接给所有直伤法术加伤)。 */
@@ -2290,7 +2291,8 @@ export class PowerLogParser {
     const maxHealth = tagNum(hero, 'HEALTH', 0);
     const heroDamage = tagNum(hero, 'DAMAGE', 0);
     const heroCardId = hero?.cardId ?? '';
-    const resources = num(this.playerTagValue(playerId, 'RESOURCES'), 0);
+    const rawResources = this.playerTagValue(playerId, 'RESOURCES');
+    const resources = num(rawResources, 0);
     const used = num(this.playerTagValue(playerId, 'RESOURCES_USED'), 0);
     const temp = num(this.playerTagValue(playerId, 'TEMP_RESOURCES'), 0);
     const locked = num(this.playerTagValue(playerId, 'OVERLOAD_LOCKED'), 0);
@@ -2315,6 +2317,7 @@ export class PowerLogParser {
       fatigue: num(this.playerTagValue(playerId, 'FATIGUE'), 0),
       mana: Math.max(0, resources - used + temp - locked),
       manaMax: resources,
+      manaKnown: Boolean(rawResources?.trim()) && Number.isFinite(Number(rawResources)),
       overload: num(this.playerTagValue(playerId, 'OVERLOAD_OWED'), 0),
       handCount,
       handCards,

@@ -226,23 +226,32 @@ export class ModeRouter {
     this.seenCreateGameInFile = false;
   }
 
-  stalePrefixIfNeeded(thresholdSec = 120): string {
+  stalePrefixIfNeeded(thresholdSec = 120, en = false): string {
     const last = this.context.recovery.lastLogAt;
     if (!last) return '';
     const elapsedSec = (this.nowMs() - last) / 1000;
     if (elapsedSec > thresholdSec) {
+      if (en) return `Last log update ${Math.round(elapsedSec)} s ago. Showing the last synced board.\n`;
       return formatStaleLogPrefix(elapsedSec);
     }
     return '';
   }
 
-  syncPartialPrefixIfNeeded(): string {
+  syncPartialPrefixIfNeeded(en = false): string {
     if (this.context.recovery.syncStatus !== 'RECOVERED_PARTIAL') return '';
+    if (en) {
+      const gaps = this.context.recovery.historyGaps.map(gap => gap
+        .replace(/^第 (\d+) 回合断线期间战斗记录缺失$/, 'Missing combat history for turn $1')
+        .replace(/^第 (\d+) 回合断线期间出牌记录可能存在缺口$/, 'Possibly missing plays for turn $1')
+        .replace(/^重连前历史交战与已出牌记录未采集$/, 'Earlier combats and plays not recorded')
+        .replace(/^重连前已出牌记录未采集$/, 'Earlier plays not recorded'));
+      return `Reconnected. ${gaps.join(' · ') || 'Some earlier history is unavailable'}.\n`;
+    }
     return formatSyncPartialPrefix(this.context.recovery.historyGaps);
   }
 
-  toolHeaderPrefixes(thresholdSec = 120): string {
-    return `${this.syncPartialPrefixIfNeeded()}${this.stalePrefixIfNeeded(thresholdSec)}`;
+  toolHeaderPrefixes(thresholdSec = 120, en = false): string {
+    return `${this.syncPartialPrefixIfNeeded(en)}${this.stalePrefixIfNeeded(thresholdSec, en)}`;
   }
 
   feed(lines: readonly string[], initial = false): RouterFeedOutput {

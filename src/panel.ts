@@ -7,6 +7,8 @@
  *
  * 非自动模式(mode=quiet)下,这个按钮就是唯一的问法 —— 他不用再去聊天框打字。
  */
+import { cardName } from './effects.ts';
+import { lookupCardById } from './card-catalog.ts';
 import type { GameSnapshot } from './parser.ts';
 import { briefAdvice, type AdviceOptions } from './advice.ts';
 
@@ -27,8 +29,8 @@ export interface PanelSide {
 }
 
 export interface PanelMe extends PanelSide {
-  mana: number;
-  manaMax: number;
+  mana: number | null;
+  manaMax: number | null;
   hand: number;
   deck: number;
 }
@@ -120,10 +122,32 @@ export interface PanelTrackerView {
   matchupBrief?: string;
 }
 
+// 只替换本地来源表的八个缺名占位，保留自定义文本、单问号和后续补全的名称。
+const MISSING_NAMES = new Set(['BAR_730', 'BAR_731', 'BAR_732', 'BAR_741', 'BAR_742', 'BAR_746', 'BAR_752', 'BAR_762']);
+export function panelCardName(id: string, name: string, en: boolean): string {
+  if (name === '???' && MISSING_NAMES.has(id) && cardName(id) === name) {
+    return `${en ? 'Name unavailable' : '名称未提供'} (${id})`;
+  }
+  return name;
+}
+
+export function bgCardName(id: string, name: string, en: boolean): string {
+  // shortcut: 目前仅有中文卡表。补入同 ID 英文数据后再优先使用英文专名。
+  if (!en) return panelCardName(id, lookupCardById(id, 'battlegrounds')?.name || name, false);
+  if (name === '未知英雄') return 'Unknown hero';
+  if (name === '未知对手') return 'Unknown opponent';
+  if (name === '未知随从') return 'Unknown minion';
+  if (id === 'BACON_BLOODGEMBUFF') return 'Blood Gem bonus';
+  if (id === 'BG34_BlackMarket' && name === '时空扭曲酒馆系统') return 'Timewarped Tavern';
+  if (name.startsWith('全局神明·')) return `Global Old God: ${name.slice(5)}`;
+  if (name.startsWith('秘密神明·')) return `Secret Old God: ${name.slice(5)}`;
+  return panelCardName(id, name, true);
+}
+
 export interface PanelBgView {
   turn: number;
   phase: 'HERO_SELECT' | 'RECRUIT' | 'COMBAT' | 'GAME_OVER';
-  phaseZh: string;
+  phaseLabel: string;
   heroName: string;
   hp: number;
   armor: number;
@@ -210,9 +234,14 @@ export function panelAdvice(
   keepCards: string,
   extra?: Pick<AdviceOptions, 'tracker' | 'matchupHint' | 'learning'>,
 ): PanelAdvice | null {
-  if (!snapshot || snapshot.ended) return null;
+  if (!hasTurn(snapshot) || snapshot.ended || snapshot.me.manaKnown === false) return null;
   const a = briefAdvice(snapshot, { keepCards, ...extra });
   return { kind: a.kind, text: a.text, face: a.face ?? null };
+}
+
+function hasTurn(s: GameSnapshot | null): s is GameSnapshot {
+  // 解析器在英雄实体到达前会给出 0 血，最大生命可以区分缺失和真实阵亡。
+  return !!s && s.turn > 0 && s.me.maxHealth > 0 && s.opponent.maxHealth > 0;
 }
 
 export function panelStatus(
@@ -248,7 +277,7 @@ export function panelStatus(
     ...(extra?.progress ? { progress: extra.progress } : {}),
     ...(extra?.tracker ? { tracker: extra.tracker } : {}),
   };
-  if (!snapshot) return base;
+  if (!hasTurn(snapshot)) return base;
 
   return {
     ...base,
@@ -259,8 +288,8 @@ export function panelStatus(
       cls: snapshot.me.heroClass,
       hp: snapshot.me.health,
       armor: snapshot.me.armor,
-      mana: snapshot.me.mana,
-      manaMax: snapshot.me.manaMax,
+      mana: snapshot.me.manaKnown === false ? null : snapshot.me.mana,
+      manaMax: snapshot.me.manaKnown === false ? null : snapshot.me.manaMax,
       hand: snapshot.me.handCards.length || snapshot.me.handCount,
       deck: snapshot.me.deckCount,
     },

@@ -182,6 +182,7 @@ test('同名同职业显示稳定区别，分批重连要重选；问询事件�
   h.world.host = { pushEvent: async (ev) => { events.push(ev); return { cursor: events.length }; } };
   h.world.onLines(game(), false);
   assert.equal((await h.reference(a)).ok, true);
+  h.world.onLines([power('TAG_CHANGE Entity=2 tag=RESOURCES value=1')], false);
   await h.invoke('ask');
   await h.world.chain;
   const ask = events.find((ev) => ev.type === 'hearthstone.ask');

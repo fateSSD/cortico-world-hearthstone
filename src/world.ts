@@ -28,14 +28,14 @@ import {
   GUARDRAIL_TEXT, formatCardNotFound, renderConstructedStartAnchor,
 } from './guardrails.ts';
 import { detectAlerts, endMarker, endText, faceOf, lethalText, startText, surpriseAlerts, toneOf } from './alerts.ts';
-import { panelAdvice, panelAskText, panelStatus, type DeckNoteStatus, type PanelAdvice, type PanelBgView, type PanelProgressView, type PanelStatus, type PanelTrackerView } from './panel.ts';
+import { bgCardName, panelCardName, panelAdvice, panelAskText, panelStatus, type DeckNoteStatus, type PanelAdvice, type PanelBgView, type PanelProgressView, type PanelStatus, type PanelTrackerView } from './panel.ts';
 import {
   describeLimit, describePowerLogging, ensureLogSizeUnlimited, ensurePowerLogging, installDirFromLog,
   logConfigPath, type LogLimitResult, type PowerLogResult,
 } from './log-config.ts';
 import { isPeerRunning } from './peer.ts';
 import { logSetupHint, peerProcessNames } from './platform.ts';
-import { appendDiary, appendDiaryNote, appendThought, DIARY_FILE_RE, readThoughts } from './diary.ts';
+import { appendDiary, appendDiaryNote, appendThought, DIARY_FILE_RE, readThoughts, thoughtSummary } from './diary.ts';
 import { advise, briefAdvice, buildModelPrompt, parseKeepCards, renderAdvice, type AdviceOptions } from './advice.ts';
 import { askModelWithUsage, pickKey, type LlmConfig, type LlmRequest, type LlmResult } from './llm.ts';
 import { advicePick, composeTurnEvent, playedCardName, sameCardName, settleTurnWatermark, shouldAnnounceTurn } from './turn-event.ts';
@@ -57,7 +57,7 @@ import {
 import {
   addHisLine, hisHabitNote, hisStyleForPrompt, hisStylePath, readHisStyle, summarize, writeHisStyle,
 } from './his-style.ts';
-import { hearthstoneText } from './i18n.ts';
+import { BG_PHASE_EN, hearthstoneText, panelClass, slotStatusEn, tribeEn } from './i18n.ts';
 import { cardName } from './effects.ts';
 import type { HearthstoneText } from './i18n.ts';
 import {
@@ -2533,12 +2533,12 @@ export class HearthstoneWorld implements World {
    * 把当前局面带进事件里：她问的时候能顺口说「现在第 9 回合，我 12 血 / 他 20 血」，
    * 比光问一句「这局我来打？」有用得多 —— 他据此判断要不要交出去。
    */
-  private panelSelfPlay(): { ok: boolean; message?: string } {
+  private panelSelfPlay(en: boolean): { ok: boolean; message?: string } {
     if (this.router.state === 'ACTIVE_BG') {
-      return { ok: false, message: '酒馆战棋模式仅支持实时陪打与局面解读，不支持代打操作。' };
+      return { ok: false, message: en ? 'Auto-play is disabled in Battlegrounds.' : '酒馆战棋模式仅支持实时陪打与局面解读，不支持代打操作。' };
     }
     if (this.router.state === 'UNSUPPORTED') {
-      return { ok: false, message: '当前为未支持模式，暂不支持代打操作。' };
+      return { ok: false, message: en ? 'Auto-play is unavailable in this unsupported mode.' : '当前为未支持模式，暂不支持代打操作。' };
     }
     const snap = this.lastSnapshot ?? this.parser.snapshot();
     const live = snap && !snap.ended && snap.turn > 0;
@@ -2605,7 +2605,8 @@ export class HearthstoneWorld implements World {
     const text = String(args?.text ?? '').trim();
     if (!text) return '没写内容。这里要记的是「为什么」，不是「打完了」。';
     // 工具描述里写了 120 字，但模型不总会守。超了不拒收 —— 拒收等于什么都不记。
-    const body = text.length > 240 ? `${text.slice(0, 240)}…` : text;
+    if (/[\uD800-\uDFFF]/u.test(text)) return '感想含不完整字符，未写入。请检查原稿后重试。';
+    const body = thoughtSummary(text);
     const dir = this.diaryDir();
     const at = nowIso();
     const where = String(args?.where ?? '').trim() || undefined;
@@ -2616,7 +2617,8 @@ export class HearthstoneWorld implements World {
     if (!noted.ok) this.log?.warn(`感想存了，但没挂进日记：${noted.error}`);
 
     const count = readThoughts(dir, 500).length;
-    return `记下了（第 ${count} 条）。${where ? `局面：${where}。` : ''}面板感想栏和当天的日记里都能看到。`;
+    const clipped = body !== text ? '感想超过 240 个 UTF-16 码元，已保存摘要，原稿保留在工具输入中。' : '';
+    return `记下了（第 ${count} 条）。${clipped}${where ? `局面：${where}。` : ''}面板感想栏和当天的日记里都能看到。`;
   }
 
   /**
@@ -3009,8 +3011,11 @@ export class HearthstoneWorld implements World {
       return { ok: false, error: '已登记 20 套，请先删除不需要的卡组。' };
     }
     const name = customName.trim() || prev?.name || res.deck.name;
-    if (name.length > 60 || /[\r\n]/.test(name)) return { ok: false, error: '请使用 60 字以内的单行名称。' };
+    if (name.length > 60 || /[\r\n]/.test(customName) || /[\r\n]/.test(name)) return { ok: false, error: '请使用 60 字以内的单行名称。' };
     if (edit && edit.note.length > 1200) return { ok: false, error: '打法笔记最多 1200 字，请精简后重试。' };
+    if (/[\uD800-\uDFFF]/u.test(name) || (edit && /[\uD800-\uDFFF]/u.test(edit.note))) {
+      return { ok: false, error: '名称或笔记含不完整字符，请检查原稿。' };
+    }
     const note = edit ? edit.note.trim() : prev?.note;
     const id = prev?.id ?? `deck-${randomUUID()}`;
     const deck = { ...res.deck, name };
@@ -3111,32 +3116,38 @@ export class HearthstoneWorld implements World {
     return { tracker, ...(matchupHint ? { matchupHint } : {}), ...(learning ? { learning } : {}) };
   }
 
-  private formatProgressPanelView(snapshot: GameSnapshot | null): PanelProgressView {
+  private formatProgressPanelView(snapshot: GameSnapshot | null, en = false): PanelProgressView {
     const prog = this.progress.snapshot();
     const ladderFormat: LadderFormat = snapshot && snapshot.meta?.gameType
       ? ladderFormatFromMeta(snapshot.meta)
       : 'standard';
     const track = prog.ladder[ladderFormat];
+    const score = en ? `${track.wins}W ${track.losses}L` : `${track.wins}胜${track.losses}负`;
     const ladderText = track.rankText
-      ? `${track.rankText}${track.estimated ? '(推算)' : ''}${track.wins + track.losses > 0 ? ` · ${track.wins}胜${track.losses}负` : ''}`
-      : (track.wins + track.losses > 0 ? `${track.wins}胜${track.losses}负` : '未设段位');
+      ? `${track.rankText}${track.estimated ? (en ? ' (est.)' : '(推算)') : ''}${track.wins + track.losses > 0 ? ` · ${score}` : ''}`
+      : (track.wins + track.losses > 0 ? score : (en ? 'Unranked' : '未设段位'));
     const arenaMode: ArenaMode = (snapshot ? arenaModeFromMeta(snapshot.meta) : null) ?? prog.arena?.mode ?? 'underground';
     const run = prog.arena;
     const arenaText = run
-      ? `${run.wins}胜${run.losses}负${run.active ? '' : '(已结)'}`
-      : '0胜0负';
-    const brief = snapshot?.meta?.gameType && snapshot.meta.gameType !== 'UNKNOWN'
-      ? this.progress.briefForMeta(snapshot.meta)
-      : `天梯(${ladderFormat === 'wild' ? '狂野' : ladderFormat === 'twist' ? '幻变' : '标准'}):${ladderText} | 竞技场:${arenaText}`;
+      ? `${en ? `${run.wins}W ${run.losses}L` : `${run.wins}胜${run.losses}负`}${run.active ? '' : (en ? ' (ended)' : '(已结)')}`
+      : (en ? '0W 0L' : '0胜0负');
+    const fmtLabel = en
+      ? (ladderFormat === 'wild' ? 'Wild' : ladderFormat === 'twist' ? 'Twist' : 'Standard')
+      : (ladderFormat === 'wild' ? '狂野' : ladderFormat === 'twist' ? '幻变' : '标准');
+    const brief = en
+      ? `${fmtLabel} Ranked: ${ladderText} | Arena: ${arenaText}`
+      : (snapshot?.meta?.gameType && snapshot.meta.gameType !== 'UNKNOWN'
+        ? this.progress.briefForMeta(snapshot.meta)
+        : `天梯(${fmtLabel}):${ladderText} | 竞技场:${arenaText}`);
     return { brief, ladderFormat, ladderText, arenaMode, arenaText };
   }
 
-  private panelLibrary() {
+  private panelLibrary(en: boolean) {
     const deckNote = this.deckNoteStatus();
     const savedDecks = this.myDecks.decks.map((d) => ({
       id: d.id,
       name: d.name,
-      heroClass: d.heroClass,
+      heroClass: panelClass(d.heroClass, en),
       active: d.id === this.myDecks.activeId,
       hasNote: Boolean(d.note),
       revision: deckRevision(d),
@@ -3146,12 +3157,12 @@ export class HearthstoneWorld implements World {
     return { savedDecks, deckNote };
   }
 
-  private formatTrackerPanelView(snapshot: GameSnapshot | null): PanelTrackerView {
-    const { savedDecks, deckNote } = this.panelLibrary();
+  private formatTrackerPanelView(snapshot: GameSnapshot | null, en: boolean): PanelTrackerView {
+    const { savedDecks, deckNote } = this.panelLibrary(en);
     const oppSavedDecks = this.oppDecks.decks.map((d) => ({
       id: d.id,
       name: d.name,
-      heroClass: d.heroClass,
+      heroClass: panelClass(d.heroClass, en),
       active: d.id === this.oppDecks.activeId,
       revision: deckRevision(d),
     }));
@@ -3164,7 +3175,7 @@ export class HearthstoneWorld implements World {
         oppSavedDecks,
         oppActiveDeckId: this.oppDecks.activeId,
         oppRemaining: this.oppImportedDeck.deck.cards.map((c) => ({
-          cardId: c.cardId, name: c.name, cost: c.cost, left: c.count, total: c.count, prob: 0,
+          cardId: c.cardId, name: panelCardName(c.cardId, c.name, en), cost: c.cost, left: c.count, total: c.count, prob: 0,
         })),
       }
       : {
@@ -3202,7 +3213,7 @@ export class HearthstoneWorld implements World {
         oppActiveDeckId: this.oppDecks.activeId,
         oppRemaining: t.opponent.remainingDeck.map((c) => ({
           cardId: c.cardId,
-          name: c.name,
+          name: panelCardName(c.cardId, c.name, en),
           cost: c.cost,
           left: c.left,
           total: c.total,
@@ -3212,17 +3223,17 @@ export class HearthstoneWorld implements World {
         myRemainingCount: t.me.deckCount || (snapshot.me.fatigue ? 0 : null),
         myRemaining: t.me.remainingDeck.map((c) => ({
           cardId: c.cardId,
-          name: c.name,
+          name: panelCardName(c.cardId, c.name, en),
           cost: c.cost,
           left: c.left,
           total: c.total,
           prob: Math.round(c.drawProb * 1000) / 1000,
           ...(c.extraCreated ? { extraCreated: true } : {}),
         })),
-        myPlayed: t.me.playedCards.map((c) => ({ name: c.name, cost: c.cost, count: c.count })),
+        myPlayed: t.me.playedCards.map((c) => ({ name: panelCardName(c.cardId, c.name, en), cost: c.cost, count: c.count })),
         oppPlayed: [
-          ...t.opponent.initialPlayed.map((c) => ({ name: c.name, cost: c.cost, count: c.count, created: false })),
-          ...t.opponent.createdPlayed.map((c) => ({ name: c.name, cost: c.cost, count: c.count, created: true })),
+          ...t.opponent.initialPlayed.map((c) => ({ name: panelCardName(c.cardId, c.name, en), cost: c.cost, count: c.count, created: false })),
+          ...t.opponent.createdPlayed.map((c) => ({ name: panelCardName(c.cardId, c.name, en), cost: c.cost, count: c.count, created: true })),
         ],
         oppHand: t.opponent.handCards.map((h, idx) => ({
           slot: idx + 1,
@@ -3230,7 +3241,7 @@ export class HearthstoneWorld implements World {
           age: h.heldTurns,
           created: h.isCreated,
           isCoin: h.isCoin,
-          ...(h.revealedName ? { revealedName: h.revealedName } : {}),
+          ...(h.revealedName ? { revealedName: en && h.revealedName === '未知明牌' ? 'Unknown revealed card' : panelCardName(h.revealedCardId || '', h.revealedName, en) } : {}),
           ...(h.creatorName ? { creatorName: h.creatorName } : {}),
         })),
         oppSecrets: t.opponent.secrets.length,
@@ -3258,7 +3269,7 @@ export class HearthstoneWorld implements World {
         ...oppFallback,
         myRemainingCount: d.totalCards,
         myRemaining: d.cards.map((c) => ({
-          cardId: c.cardId, name: c.name, cost: c.cost, left: c.count, total: c.count, prob: 0,
+          cardId: c.cardId, name: panelCardName(c.cardId, c.name, en), cost: c.cost, left: c.count, total: c.count, prob: 0,
         })),
         myPlayed: [],
         oppPlayed: [],
@@ -4314,17 +4325,35 @@ export class HearthstoneWorld implements World {
   }
 
   /** 自动配置炉石日志的失败摘要（与日志可读性分开记录，失败时明确展示失败项、完整手动配置与重启条件）。 */
-  private configIssuesSummary(): string | null {
+  private panelIdleNote(): string {
+    if (this.status.note === '这局酒馆战棋已结束。') return 'Battlegrounds match ended.';
+    if (this.status.phase === 'ended') return 'Match ended.';
+    if (this.router.state === 'DETECTING') return 'Detecting game mode…';
+    if (!this.status.path) return 'Waiting for Power.log.';
+    return this.powerLog?.changed ? 'Restart Hearthstone to enable logging.' : 'Waiting for a match.';
+  }
+
+  private panelStalledReason(en: boolean): string | null {
+    if (!en || !this.logStalledReason) return this.logStalledReason;
+    const time = this.logStalledReason.match(/\d{2}:\d{2}/)?.[0];
+    const reason = this.cfg.autoConfigureLogs === false ? 'Automatic configuration is off.'
+      : this.logLimitResult?.problem ? 'Automatic configuration failed.' : 'Check client.config.';
+    return `⚠ The log reached 10 MB${time ? ' at ' + time : ''}. Board updates stopped. ${reason} Set FileSizeLimit.Int=-1 under [Log] in client.config and restart Hearthstone.`;
+  }
+
+  private configIssuesSummary(en = false): string | null {
     const items: string[] = [];
     if (this.powerLog?.problem) {
       const where = this.powerLog.configPath || logConfigPath();
       items.push(
-        `log.config（${where}）自动配置失败：${this.powerLog.problem}。请手动在 [Power] 段补齐 LogLevel=1、FilePrinting=true、Verbose=true，保存后重启炉石生效。`,
+        en ? `Could not update log.config (${where}). Set LogLevel=1, FilePrinting=true and Verbose=true under [Power] and restart Hearthstone.`
+          : `log.config（${where}）自动配置失败：${this.powerLog.problem}。请手动在 [Power] 段补齐 LogLevel=1、FilePrinting=true、Verbose=true，保存后重启炉石生效。`,
       );
     }
     if (this.logLimitResult?.problem) {
       items.push(
-        `client.config（${this.logLimitResult.configPath}）日志上限自动配置失败：${this.logLimitResult.problem}。请手动在 [Log] 段补齐 FileSizeLimit.Int=-1，保存后重启炉石生效。`,
+        en ? `Could not update client.config (${this.logLimitResult.configPath}). Set FileSizeLimit.Int=-1 under [Log] and restart Hearthstone.`
+          : `client.config（${this.logLimitResult.configPath}）日志上限自动配置失败：${this.logLimitResult.problem}。请手动在 [Log] 段补齐 FileSizeLimit.Int=-1，保存后重启炉石生效。`,
       );
     }
     return items.length ? items.join(' ') : null;
@@ -4610,13 +4639,13 @@ export class HearthstoneWorld implements World {
    * 刻意不把设置项搬进来 —— 面板不是第二套设置页。日志路径那类接入项留在设置页,
    * 面板只放他一天要点几十次的东西。
    */
-  private async panelInvoke(panel: string, method: string, args: unknown[]): Promise<unknown> {
+  private async panelInvoke(panel: string, method: string, args: unknown[], en = false): Promise<unknown> {
     if (panel !== 'main') throw new Error(`没有这块面板:${panel}`);
-    if (method === 'status') return this.panelPayload();
-    if (method === 'ask') return this.panelAsk();
-    if (method === 'auto') return this.panelAuto(String(args[0] ?? ''), Boolean(args[1]));
-    if (method === 'voice') return this.panelVoice(String(args[0] ?? ''));
-    if (method === 'selfplay') return this.panelSelfPlay();
+    if (method === 'status') return this.panelPayload(en);
+    if (method === 'ask') return this.panelAsk(en);
+    if (method === 'auto') return this.panelAuto(String(args[0] ?? ''), Boolean(args[1]), en);
+    if (method === 'voice') return this.panelVoice(String(args[0] ?? ''), en);
+    if (method === 'selfplay') return this.panelSelfPlay(en);
     if (method === 'readDeck') {
       const d = this.myDecks.decks.find((item) => item.id === args[0]);
       if (!d) return { ok: false, error: '卡组已不存在，请刷新。' };
@@ -4630,7 +4659,7 @@ export class HearthstoneWorld implements World {
       }
       const res = this.importIntoBook(this.myDecks, this.deckPath, input.code, input.name,
         { id: input.id, revision: input.revision, note: input.note });
-      return { ok: res.ok, ...(res.ok ? { id: res.id } : { error: res.error }), ...this.panelPayload() };
+      return { ok: res.ok, ...(res.ok ? { id: res.id } : { error: res.error }), ...this.panelPayload(en) };
     }
     if (method === 'referenceDeck') {
       const [id, matchKey, revision] = args;
@@ -4644,13 +4673,13 @@ export class HearthstoneWorld implements World {
         this.noteMatch = { key: state.matchKey };
         error = `${state.reason}，已停止参考。`;
       } else this.noteMatch = { key: state.matchKey, deckId: d.id };
-      return { ok: !error, error, ...this.panelPayload() };
+      return { ok: !error, error, ...this.panelPayload(en) };
     }
     if (method === 'importDeck' || method === 'importOppDeck') {
       const opp = method === 'importOppDeck';
       const res = this.importIntoBook(opp ? this.oppDecks : this.myDecks, opp ? this.oppDeckPath : this.deckPath,
         String(args[0] ?? ''), typeof args[1] === 'string' ? args[1] : '');
-      return { ok: res.ok, ...(res.ok ? {} : { error: res.error }), ...this.panelPayload() };
+      return { ok: res.ok, ...(res.ok ? {} : { error: res.error }), ...this.panelPayload(en) };
     }
     if (['clearDeck', 'clearOppDeck', 'selectDeck', 'selectOppDeck', 'deleteDeck', 'deleteOppDeck'].includes(method)) {
       const opp = method.includes('Opp');
@@ -4663,10 +4692,10 @@ export class HearthstoneWorld implements World {
       }
       const ok = method.startsWith('clear') ? this.clearActiveInBook(book, path)
         : method.startsWith('select') ? this.selectInBook(book, path, id) : this.deleteInBook(book, path, id, args[1] === undefined);
-      return { ok, ...(!ok ? { error: book.error || DECK_WRITE_ERROR } : {}), ...this.panelPayload() };
+      return { ok, ...(!ok ? { error: book.error || DECK_WRITE_ERROR } : {}), ...this.panelPayload(en) };
     }
     if (method === 'searchOppDeck') {
-      return this.panelSearchOppDeck();
+      return this.panelSearchOppDeck(en);
     }
     if (method === 'setRank') {
       const fmtRaw = String(args[0] ?? '');
@@ -4674,7 +4703,7 @@ export class HearthstoneWorld implements World {
       const rankInput = String(args[1] ?? '');
       const starBonus = typeof args[2] === 'number' ? args[2] : undefined;
       const res = this.progress.setRank(fmt, rankInput, starBonus, nowIso());
-      return { ok: res.ok, ...(res.error ? { error: res.error } : {}), ...this.panelPayload() };
+      return { ok: res.ok, ...(res.error ? { error: res.error } : {}), ...this.panelPayload(en) };
     }
     if (method === 'setArena') {
       const wins = Number(args[0] ?? 0);
@@ -4683,58 +4712,58 @@ export class HearthstoneWorld implements World {
       const mode: ArenaMode = mRaw === 'arena' ? 'arena' : 'underground';
       const snapshot = this.lastSnapshot ?? this.parser.snapshot();
       this.progress.calibrateArena(wins, losses, mode, snapshot?.me.heroClass || '', nowIso());
-      return { ok: true, ...this.panelPayload() };
+      return { ok: true, ...this.panelPayload(en) };
     }
     if (method === 'resetArena') {
       const mRaw = String(args[0] ?? '');
       const mode: ArenaMode = mRaw === 'arena' ? 'arena' : 'underground';
       const snapshot = this.lastSnapshot ?? this.parser.snapshot();
       this.progress.resetArenaRun(mode, snapshot?.me.heroClass || '', nowIso());
-      return { ok: true, ...this.panelPayload() };
+      return { ok: true, ...this.panelPayload(en) };
     }
     if (method === 'learning') {
       const raw = args[0];
       const cur = this.cfg.learningEnabled !== false;
       const next = typeof raw === 'boolean' ? raw : raw === 'on' ? true : raw === 'off' ? false : raw === 'toggle' ? !cur : cur;
       if (next !== cur) this.setLearningEnabled(next);
-      return { ok: true, ...this.panelPayload() };
+      return { ok: true, ...this.panelPayload(en) };
     }
     if (method === 'learningClear') {
       const confirmed = args[0] === true || args[0] === 'confirm';
       const armed = this.learningClearArmed();
       if (!confirmed) {
-        return { ok: false, needConfirm: true, message: '清空对局学习记录不可恢复，需要二次确认；本次未清空。', ...this.panelPayload() };
+        return { ok: false, needConfirm: true, message: '清空对局学习记录不可恢复，需要二次确认；本次未清空。', ...this.panelPayload(en) };
       }
       if (!armed) {
         this.learningClearPendingAt = this.nowMs();
-        return { ok: false, needConfirm: true, message: '清空对局学习记录需要二次确认：请在 30 秒内再次点击确认；本次未清空。', ...this.panelPayload() };
+        return { ok: false, needConfirm: true, message: '清空对局学习记录需要二次确认：请在 30 秒内再次点击确认；本次未清空。', ...this.panelPayload(en) };
       }
       this.learningClearPendingAt = 0;
       const ok = this.clearLearningAll();
       return ok
-        ? { ok: true, message: '已清空对局学习记录（写入清空屏障）。', ...this.panelPayload() }
-        : { ok: false, message: '清空失败：学习记录写盘失败，旧记录未清除。', ...this.panelPayload() };
+        ? { ok: true, message: '已清空对局学习记录（写入清空屏障）。', ...this.panelPayload(en) }
+        : { ok: false, message: '清空失败：学习记录写盘失败，旧记录未清除。', ...this.panelPayload(en) };
     }
     if (method === 'learningExclude') {
       const id = String(args[0] ?? '').trim();
       try {
         const ok = id ? this.learning.exclude(id) : false;
-        return { ok, ...(ok ? { message: `已排除 ${id} 并重算。` } : { message: '没有找到该对局。' }), ...this.panelPayload() };
+        return { ok, ...(ok ? { message: `已排除 ${id} 并重算。` } : { message: '没有找到该对局。' }), ...this.panelPayload(en) };
       } catch (error) {
-        return { ok: false, message: `排除失败：${(error as Error).message}`, ...this.panelPayload() };
+        return { ok: false, message: `排除失败：${(error as Error).message}`, ...this.panelPayload(en) };
       }
     }
     if (method === 'learningRebuild') {
       try {
         this.learning.rebuild();
-        return { ok: true, message: '已按保留事实重算学习统计。', ...this.panelPayload() };
+        return { ok: true, message: '已按保留事实重算学习统计。', ...this.panelPayload(en) };
       } catch (error) {
-        return { ok: false, message: `重算失败：${(error as Error).message}`, ...this.panelPayload() };
+        return { ok: false, message: `重算失败：${(error as Error).message}`, ...this.panelPayload(en) };
       }
     }
     if (method === 'learningEvidence') {
       const snapshot = this.lastSnapshot ?? this.parser.snapshot();
-      return { ok: true, message: this.learning.formatEvidence(this.learningScope(snapshot)), ...this.panelPayload() };
+      return { ok: true, message: this.learning.formatEvidence(this.learningScope(snapshot)), ...this.panelPayload(en) };
     }
     throw new Error(`面板 main 没有这个方法:${method}`);
   }
@@ -4748,24 +4777,29 @@ export class HearthstoneWorld implements World {
     this.log?.info(`对局学习开关:${next ? '开' : '暂停'}`);
   }
 
-  private panelPayload(): { status: PanelStatus; advice: PanelAdvice | null } {
+  private panelPayload(en = false): { status: PanelStatus; advice: PanelAdvice | null } {
     if (!this.learningEnabledNow() && (this.learningActiveGame || this.parser.inGame || this.router.state === 'DETECTING')) this.markLearningPausedBarrier();
     const auto = { mode: this.cfg.mode, speakTurns: this.cfg.speakTurns, speakAlerts: this.cfg.speakAlerts };
     const hisReady = existsSync(hisStylePath(this.styleDir));
     const thoughts = readThoughts(this.diaryDir(), 3);
 
-    const cfgProblem = this.configIssuesSummary() ?? undefined;
-    const stalledReason = this.logStalledReason ?? undefined;
+    const cfgProblem = this.configIssuesSummary(en) ?? undefined;
+    const stalledReason = this.panelStalledReason(en) ?? undefined;
     const logFound = this.status.path !== null;
 
     if (this.router.state === 'ACTIVE_BG') {
       const bgSnap = this.bg.snapshot();
-      const prefix = this.router.toolHeaderPrefixes(120).trim();
+      const prefix = this.router.toolHeaderPrefixes(120, en).trim();
+      const phaseLabel = en ? BG_PHASE_EN[bgSnap.phase] : bgPhaseNameZh(bgSnap.phase);
+      const opp = bgSnap.nextOpponent;
+      const tier = opp?.tavernTier;
+      const next = opp ? bgCardName(opp.cardId || '', opp.heroName, en) : '';
       const bgView: PanelBgView = {
         turn: bgSnap.turn,
         phase: bgSnap.phase,
-        phaseZh: bgPhaseNameZh(bgSnap.phase),
-        heroName: bgSnap.hero?.name ?? '选英雄中',
+        phaseLabel,
+        heroName: bgSnap.hero ? bgCardName(bgSnap.hero.cardId, bgSnap.hero.name, en)
+          : en ? 'Choosing hero' : '选英雄中',
         hp: bgSnap.hero?.health ?? 0,
         armor: bgSnap.hero?.armor ?? 0,
         tier: bgSnap.tavern.tier,
@@ -4773,15 +4807,18 @@ export class HearthstoneWorld implements World {
         goldMax: bgSnap.tavern.goldMax,
         upgradeCost: bgSnap.tavern.upgradeCost,
         isFrozen: bgSnap.tavern.isFrozen,
-        tribes: bgSnap.availableTribes,
+        tribes: en ? bgSnap.availableTribes.map(tribeEn) : bgSnap.availableTribes,
         boardCount: bgSnap.board.length,
-        boardSummary: bgSnap.board.map((m) => `${m.isGolden ? '金·' : ''}${m.name}(${m.attack}/${m.health})`).join(' · ') || '空场',
+        boardSummary: bgSnap.board.map((m) => {
+          const golden = m.isGolden ? (en ? 'Golden ' : '金·') : '';
+          return `${golden}${bgCardName(m.cardId, m.name, en)}(${m.attack}/${m.health})`;
+        }).join(' · ') || (en ? 'Empty board' : '空场'),
         handCount: bgSnap.hand.length,
         shopCount: bgSnap.shop.length,
-        ...(bgSnap.nextOpponent ? { nextOpponent: `${bgSnap.nextOpponent.heroName}${bgSnap.nextOpponent.tavernTier ? `(${bgSnap.nextOpponent.tavernTier}本)` : ''}` } : {}),
+        ...(opp ? { nextOpponent: next + (tier ? (en ? ` (Tier ${tier})` : `(${tier}本)`) : '') } : {}),
         mechanics: [
-          ...bgSnap.seasonMechanics.globalRules.map((g) => g.name),
-          ...bgSnap.seasonMechanics.personalSlots.map((p) => `${p.name}[${p.statusText}]`),
+          ...bgSnap.seasonMechanics.globalRules.map(g => bgCardName(g.cardId, g.name, en)),
+          ...bgSnap.seasonMechanics.personalSlots.map(p => `${bgCardName(p.cardId, p.name, en)}[${en ? slotStatusEn(p.statusText) : p.statusText}]`),
         ],
         ...(prefix ? { syncWarning: prefix } : {}),
       };
@@ -4789,7 +4826,7 @@ export class HearthstoneWorld implements World {
         status: {
           phase: this.bg.isEnded() ? 'ended' : 'in-game',
           logFound,
-          note: this.status.note,
+          note: en ? `Battlegrounds · Turn ${bgSnap.turn} · ${phaseLabel}` : this.status.note,
           ...(cfgProblem ? { configProblem: cfgProblem } : {}),
           ...(stalledReason ? { stalledReason } : {}),
           turn: bgSnap.turn,
@@ -4798,8 +4835,8 @@ export class HearthstoneWorld implements World {
           me: null,
           foe: null,
           gameMode: 'battlegrounds',
-          library: this.panelLibrary(),
-          modeLabel: '酒馆战棋',
+          library: this.panelLibrary(en),
+          modeLabel: en ? 'Battlegrounds' : '酒馆战棋',
           bg: bgView,
           auto,
           voice: this.cfg.voice,
@@ -4815,7 +4852,7 @@ export class HearthstoneWorld implements World {
         status: {
           phase: this.status.path ? 'watching' : 'no-log',
           logFound,
-          note: this.status.note,
+          note: en ? 'Unsupported mode. Match parsing is paused.' : this.status.note,
           ...(cfgProblem ? { configProblem: cfgProblem } : {}),
           ...(stalledReason ? { stalledReason } : {}),
           turn: null,
@@ -4824,8 +4861,8 @@ export class HearthstoneWorld implements World {
           me: null,
           foe: null,
           gameMode: 'unsupported',
-          library: this.panelLibrary(),
-          modeLabel: '未支持模式',
+          library: this.panelLibrary(en),
+          modeLabel: en ? 'Unsupported mode' : '未支持模式',
           auto,
           voice: this.cfg.voice,
           hisReady,
@@ -4838,7 +4875,7 @@ export class HearthstoneWorld implements World {
     // 在换日志、重新识别和恢复期间，上局的 parser 仍可能有值。
     const snapshot = this.noteMatch && this.router.state === 'ACTIVE_CONSTRUCTED' ? this.parser.snapshot() : null;
     const modeLabel = snapshot?.meta?.gameType && snapshot.meta.gameType !== 'UNKNOWN'
-      ? formatModeLabel(snapshot.meta)
+      ? formatModeLabel(snapshot.meta, en)
       : undefined;
     const waitingRestart = !snapshot && this.powerLog?.changed === true;
     const status = panelStatus(snapshot, {
@@ -4856,10 +4893,17 @@ export class HearthstoneWorld implements World {
       hisReady,
     }, {
       modeLabel,
-      progress: this.formatProgressPanelView(snapshot),
-      tracker: this.formatTrackerPanelView(snapshot),
+      progress: this.formatProgressPanelView(snapshot, en),
+      tracker: this.formatTrackerPanelView(snapshot, en),
     });
     status.gameMode = snapshot ? 'constructed' : 'idle';
+    if (en) {
+      if (status.me) status.me.cls = panelClass(status.me.cls, true);
+      if (status.foe) status.foe.cls = panelClass(status.foe.cls, true);
+      if (snapshot) status.note = snapshot.ended ? 'Match ended.' : `Turn ${snapshot.turn}.`;
+      else status.note = this.panelIdleNote();
+    }
+    if (snapshot && !status.me) status.note = en ? 'Reading turn and hero data.' : '正在读取回合与英雄数据。';
     // 感想栏挂在状态外面：它不属于「这局打得怎么样」，是跨对局的东西。
     // 只取 3 条 —— 面板是「一眼看」，不是日志页。
     status.thoughts = thoughts;
@@ -4887,12 +4931,12 @@ export class HearthstoneWorld implements World {
    * 这条不受 mode=quiet 限制:quiet 关掉的是「她主动开口」,而这是他在问。
    * 同时把机械建议先还给面板 —— 面板立刻有字,不用等模型绕一圈。
    */
-  private async panelSearchOppDeck(): Promise<{ ok: boolean; error?: string; message?: string; status: PanelStatus; advice: PanelAdvice | null }> {
+  private async panelSearchOppDeck(en: boolean): Promise<{ ok: boolean; error?: string; message?: string; status: PanelStatus; advice: PanelAdvice | null }> {
     const key = this.noteMatch?.key;
     const snapshot = key && this.router.state === 'ACTIVE_CONSTRUCTED' ? this.parser.snapshot() : null;
     const oppClass = snapshot?.opponent.heroClass ?? '';
     if (!snapshot || snapshot.ended || !oppClass) {
-      return { ok: false, error: '当前未识别到对手职业，开局后再点搜索。', ...this.panelPayload() };
+      return { ok: false, error: '当前未识别到对手职业，开局后再点搜索。', ...this.panelPayload(en) };
     }
     const fmt = ladderFormatFromMeta(snapshot.meta);
     const fmtZh = fmt === 'wild' ? '狂野' : fmt === 'twist' ? '幻变' : '标准';
@@ -4900,23 +4944,23 @@ export class HearthstoneWorld implements World {
     const playedCardIds = tr?.opponent.initialPlayed.map((c) => c.cardId).filter(Boolean) ?? [];
     const res = await searchOpponentDeckCode({ format: fmt, heroClass: oppClass, playedCardIds });
     if (this.noteMatch?.key !== key || this.router.state !== 'ACTIVE_CONSTRUCTED' || this.parser.snapshot()?.ended) {
-      return { ok: false, error: '对局已变化，未导入搜索结果。', ...this.panelPayload() };
+      return { ok: false, error: '对局已变化，未导入搜索结果。', ...this.panelPayload(en) };
     }
     if (!res.ok) {
-      return { ok: false, error: res.error, ...this.panelPayload() };
+      return { ok: false, error: res.error, ...this.panelPayload(en) };
     }
     const imp = this.importIntoBook(this.oppDecks, this.oppDeckPath, res.code, res.name);
     if (!imp.ok) {
-      return { ok: false, error: imp.error, ...this.panelPayload() };
+      return { ok: false, error: imp.error, ...this.panelPayload(en) };
     }
     const matchText = res.playedTotal > 0 ? `，命中已出 ${res.matchedCount}/${res.playedTotal} 张` : '';
     const message = `已导入${fmtZh}「${res.name}」（${res.totalGames}场${matchText}）`;
     this.log?.info(`面板内置搜卡组成功:${message}`);
-    return { ok: true, message, ...this.panelPayload() };
+    return { ok: true, message, ...this.panelPayload(en) };
   }
 
-  private panelAsk(): { status: PanelStatus; advice: PanelAdvice | null } {
-    const payload = this.panelPayload();
+  private panelAsk(en: boolean): { status: PanelStatus; advice: PanelAdvice | null } {
+    const payload = this.panelPayload(en);
     if (this.router.state === 'ACTIVE_BG') {
       const bgSnap = this.bg.snapshot();
       if (this.bg.isEnded()) return payload;
@@ -4947,8 +4991,8 @@ export class HearthstoneWorld implements World {
    * 切开关。只认面板上那三个,别的键一律拒 ——
    * 让面板能改任意配置,等于绕开设置页做出一套没人知道的旁路。
    */
-  private panelAuto(key: string, on: boolean): { status: PanelStatus; advice: PanelAdvice | null } {
-    const payload = this.panelPayload();
+  private panelAuto(key: string, on: boolean, en: boolean): { status: PanelStatus; advice: PanelAdvice | null } {
+    const payload = this.panelPayload(en);
     if (key === 'mode') {
       const mode = on ? 'normal' : 'quiet';
       this.opts.persist({ mode });
@@ -4975,11 +5019,11 @@ export class HearthstoneWorld implements World {
    * 切到 `his` 时如果那份档案还不存在（没打过局），不报错也不要装作切成功了：
    * 照切，同时把话说清楚 —— 她会读到「还没建起来」那句，开口时会老实说。
    */
-  private panelVoice(to: string): { status: PanelStatus; advice: PanelAdvice | null } {
+  private panelVoice(to: string, en: boolean): { status: PanelStatus; advice: PanelAdvice | null } {
     const want = to === 'his' ? 'his' : to === 'mine' ? 'mine' : null;
     if (!want) throw new Error(`voice 只认 mine / his，收到的是「${to}」`);
     this.opts.persist({ voice: want });
-    const payload = this.panelPayload();
+    const payload = this.panelPayload(en);
     payload.status.voice = want;
 
     const exists = readHisStyle(this.styleDir) !== null;
@@ -5173,12 +5217,13 @@ export class HearthstoneWorld implements World {
   }
 
   webUi(language: Language = 'zh'): WorldWebUiDecl {
+    const en = language === 'en';
     const t = hearthstoneText(language);
     const isBg = this.router.state === 'ACTIVE_BG';
     const snapshot = isBg ? null : (this.lastSnapshot ?? this.parser.snapshot());
     const connected = this.status.path !== null;
-    const cfgIssues = this.configIssuesSummary();
-    const stalledReason = this.logStalledReason;
+    const cfgIssues = this.configIssuesSummary(en);
+    const stalledReason = this.panelStalledReason(en);
     const hasReadableGame = isBg || Boolean(snapshot);
     const waitingRestart = !hasReadableGame && this.powerLog?.changed === true;
     const phaseState = !connected || this.logFullNoted || (!hasReadableGame && (Boolean(cfgIssues) || waitingRestart || this.status.phase === 'no-log'))
@@ -5196,11 +5241,12 @@ export class HearthstoneWorld implements World {
       if (stalledReason) hintParts.push(stalledReason);
       if (cfgIssues && !stalledReason?.includes(cfgIssues)) hintParts.push(cfgIssues);
       if (isBg) {
-        hintParts.push(`酒馆战棋 · 第 ${this.bg.snapshot().turn} 回合`);
+        const turn = this.bg.snapshot().turn;
+        hintParts.push(en ? `Battlegrounds · Turn ${turn}` : `酒馆战棋 · 第 ${turn} 回合`);
       } else if (snapshot) {
-        hintParts.push(`第 ${snapshot.turn} 回合`);
+        hintParts.push(en ? `Turn ${snapshot.turn}` : `第 ${snapshot.turn} 回合`);
       } else if (!stalledReason && !cfgIssues && this.status.note) {
-        hintParts.push(this.status.note);
+        hintParts.push(en ? this.panelIdleNote() : this.status.note);
       }
       logHint = hintParts.join(' · ');
     }
@@ -5220,11 +5266,11 @@ export class HearthstoneWorld implements World {
       ],
       panels: [{
         id: 'main',
-        title: '陪打',
-        description: '一眼看局面,点一下出这回合怎么打的建议。',
+        title: en ? 'Companion' : '陪打',
+        description: en ? 'Check the board and ask for advice this turn.' : '一眼看局面,点一下出这回合怎么打的建议。',
         defaultOpen: true,
       }],
-      invoke: (panel, method, args) => this.panelInvoke(panel, method, args),
+      invoke: (panel, method, args) => this.panelInvoke(panel, method, args, en),
       config: hearthstoneConfigGroups(),
       storage: this.storageParts(language),
       promptDocs: [{

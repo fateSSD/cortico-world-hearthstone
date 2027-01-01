@@ -137,10 +137,32 @@ export function readRecentDiary(dir: string, maxChars = 2000): string {
     const path = diaryFile(dir, new Date().toISOString());
     if (!existsSync(path)) return '';
     const text = readFileSync(path, 'utf8');
-    return text.length > maxChars ? text.slice(-maxChars) : text;
+    if (text.length <= maxChars) return text;
+    let start = 0;
+    for (const unit of graphemes(text)) {
+      start += unit.length;
+      if (text.length - start <= maxChars) break;
+    }
+    return text.slice(start);
   } catch {
     return '';
   }
+}
+
+// shortcut: 旧运行时按码点回退，最低版本支持 Segmenter 后可移除回退。
+function* graphemes(text: string) {
+  if (typeof Intl.Segmenter !== 'function') return yield* text;
+  for (const part of new Intl.Segmenter(undefined, { granularity: 'grapheme' }).segment(text)) yield part.segment;
+}
+
+export function thoughtSummary(text: string): string {
+  if (text.length <= 240) return text;
+  let body = '';
+  for (const unit of graphemes(text)) {
+    if (body.length + unit.length > 239) break;
+    body += unit;
+  }
+  return body + '…';
 }
 
 /* ---------------- 感想栏 ---------------- */
@@ -178,9 +200,10 @@ export function appendThought(dir: string, t: Thought): { ok: boolean; path?: st
     if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
     const path = thoughtsFile(dir);
     let lines: string[] = [];
-    try {
-      if (existsSync(path)) lines = readFileSync(path, 'utf8').split(/\r?\n/).filter((l) => l.trim());
-    } catch { /* 读坏了就当空的，下面整份重写 */ }
+    if (existsSync(path)) {
+      const prior = new TextDecoder('utf-8', { fatal: true }).decode(readFileSync(path));
+      lines = prior.split(/\r?\n/).filter((l) => l.trim());
+    }
     lines.push(JSON.stringify({ at: t.at, text: t.text, ...(t.where ? { where: t.where } : {}) }));
     if (lines.length > THOUGHTS_MAX) lines = lines.slice(-THOUGHTS_MAX);
     writeFileSync(path, `${lines.join('\n')}\n`, 'utf8');
