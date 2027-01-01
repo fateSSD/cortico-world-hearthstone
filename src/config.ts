@@ -208,10 +208,10 @@ export function hearthstoneConfigGroups(): ConfigGroup[] {
           },
           'worlds.hearthstone.styleWritable': {
             type: 'boolean',
-            title: '允许她自己改打法档案',
+            title: '允许自主修改打法档案',
             description:
-              '存在 `hearthstone-style.md`，第一人称，写她在牌桌上是什么人、倾向推哪条路、看不惯什么。'
-              + '**关掉之后她只能读不能写** —— 已有的照旧生效，只是不会新增。'
+              '存在 `hearthstone-style.md`，第一人称，写桌宠在牌桌上是什么人、倾向推哪条路、看不惯什么。'
+              + '**关掉之后只读不写** —— 已有的照旧生效，只是不会新增。'
               + '这份档案只管「怎么说」和「先推哪条」，管不了算出来的斩杀和墙（那条写死在提示词里，开关管不到）。',
             'x-hot': true,
           },
@@ -219,7 +219,7 @@ export function hearthstoneConfigGroups(): ConfigGroup[] {
             type: 'string',
             title: '解说站在谁的立场',
             description:
-              '「她自己的」＝按 `hearthstone-style.md`，那是她自己写的立场。'
+              '「桌宠的」＝按 `hearthstone-style.md`，那是桌宠自己写的立场。'
               + '「你的」＝按 `hearthstone-his-style.md`，那份是从你的对局记录里数出来的（采纳率、常玩的职业、'
               + '你没按建议走时改打了什么），每打完一局自动重算。'
               + '面板上那个按钮切的就是这一项。'
@@ -272,12 +272,12 @@ export function hearthstoneConfigGroups(): ConfigGroup[] {
       schema: {
         type: 'object',
         title: '复盘日记',
-        description: '她每局打完会写一篇：这把发生了什么、为什么赢或输、赢在哪输在哪。',
+        description: '每局打完会写一篇：这把发生了什么、为什么赢或输、赢在哪输在哪。',
         properties: {
           'worlds.hearthstone.diaryEnabled': {
             type: 'boolean',
             title: '启用复盘日记',
-            description: '关闭后对局结束不再自动写复盘日记，也不再提醒她调 hearthstone_diary（装了多个带日记功能的插件时可按需关闭防重叠；已有日记仍可读）。',
+            description: '关闭后对局结束不再自动写复盘日记，也不再提醒调用 hearthstone_diary（装了多个带日记功能的插件时可按需关闭防重叠；已有日记仍可读）。',
             default: true,
             'x-hot': true,
           },

@@ -4924,7 +4924,7 @@ export class HearthstoneWorld implements World {
       const key = `hearthstone.ask:bg:${bgSnap.turn}:${this.askSeq}`;
       this.log?.info(`面板要建议(战棋):第 ${bgSnap.turn} 回合`);
       const prefix = this.router.toolHeaderPrefixes(120);
-      const body = `${prefix}${renderBgBoard(bgSnap, true)}\n他在扩展页上点了「让她看这回合」——这不是自动播报,是他主动问的。用一两句话给出当前酒馆战棋买牌/升本/站位建议。`;
+      const body = `${prefix}${renderBgBoard(bgSnap, true)}\n他在扩展页上点了「分析这回合」——这不是自动播报,是他主动问的。用一两句话给出当前酒馆战棋买牌/升本/站位建议。`;
       this.enqueue(() => this.push('hearthstone.ask', key, body, 'flush'));
       return payload;
     }
@@ -4986,7 +4986,7 @@ export class HearthstoneWorld implements World {
     if (want === 'his' && !exists) {
       this.log?.warn(`切到他的立场，但 ${hisStylePath(this.styleDir)} 还没有 —— 他还没打完过一局。`);
     } else {
-      this.log?.info(`面板切换解说立场:${want === 'his' ? '按他的习惯' : '按她自己的'}`);
+      this.log?.info(`面板切换解说立场:${want === 'his' ? '按玩家的习惯' : '按桌宠自己的'}`);
     }
     return payload;
   }
@@ -5240,7 +5240,7 @@ export class HearthstoneWorld implements World {
           { name: 'hs.deck', description: '当前竞技场牌组的构成与曲线缺口；没在选牌时说明如何开始记录。', multiline: true },
           { name: 'hs.tracker', description: '当前模式与天梯/竞技场战绩、记牌器牌库剩余/对手已交牌及主流卡组匹配线索。', multiline: true },
           { name: 'hs.rules', description: '炉石核心规则摘要——判断一条建议在规则上站不站得住脚时用。', multiline: true },
-          { name: 'hs.style', description: '当前生效的打法立场档案（她自己的立场或从对局统计的你的习惯）。', multiline: true },
+          { name: 'hs.style', description: '当前生效的打法立场档案（桌宠自己的立场或从对局统计的你的习惯）。', multiline: true },
           { name: 'hs.recent', description: '最近已归档对局的胜负与走势摘要。', multiline: true },
         ],
       }],

@@ -287,7 +287,7 @@ export function panelAskText(snapshot: GameSnapshot, advice: PanelAdvice): strin
   const theirs = foe.armor ? `${foe.health} 血 + ${foe.armor} 护甲` : `${foe.health} 血`;
   return [
     `第 ${snapshot.turn} 回合${snapshot.isMyTurn ? ',轮到我' : ',现在是对手回合'};我 ${mine}、手牌 ${me.handCount} 张、${me.mana}/${me.manaMax} 水晶;对手 ${theirs}、场面 ${foe.minions.length} 个(场攻 ${snapshot.boardAttack.theirs})。`,
-    '他在扩展页上点了「让她看这回合」——这不是自动播报,是他主动问的。用一两句话说清这回合打什么。',
+    '他在扩展页上点了「分析这回合」——这不是自动播报,是他主动问的。用一两句话说清这回合打什么。',
     `机械建议:${advice.text}`,
   ].join('\n');
 }

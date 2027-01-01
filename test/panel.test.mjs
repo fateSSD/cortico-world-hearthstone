@@ -91,7 +91,7 @@ test('点按钮推给她的事件:说清是他主动问的,并带上机械建议
   assert.ok(advice);
   const text = panelAskText(s, advice);
   assert.match(text, /第 9 回合/);
-  assert.match(text, /点.*让她看这回合/, `没说清是他主动问的:${text}`);
+  assert.match(text, /点.*分析这回合/, `没说清是他主动问的:${text}`);
   assert.match(text, /机械建议/, text);
   // 建议正文要原样带上,不然她还得再查一次工具
   assert.ok(text.includes(advice.text));

@@ -18,19 +18,19 @@ const TEXT = {
     helpErrDesc: '读不到对局，要去处理。原因和怎么办，鼠标停在灯上能看到。',
     helpWhich: '两盏灯分别是：日志（读得到对局吗）、模式（自动解说还是安静档；安静档仍可能发开局/结算/中途恢复/停写提醒）。',
     turn: (n) => `第 ${n} 回合`,
-    myTurn: '轮到你',
+    myTurn: '轮到己方',
     foeTurn: '对手回合',
     quietHint: '安静档（抑制常规回合与部分告警；开局/结算/中途恢复/停写仍可能提醒）',
-    normalHint: '她自己会开口',
+    normalHint: '默认自主开口',
     me: '我方生命',
     foe: '对手生命',
     mana: '水晶',
     hand: '手牌',
     deck: '牌库',
     board: '场攻',
-    ask: '让她看这回合',
+    ask: '分析这回合',
     asking: '问一下…',
-    sent: '已发给她',
+    sent: '已发送分析请求',
     noGame: '现在没有进行中的对局',
     ended: '这局已经结束',
     watch: '日志在跟进',
@@ -42,18 +42,18 @@ const TEXT = {
     turns: '轮到我时提一句',
     alerts: '关键节点开口',
     fail: '面板连不上服务端',
-    empty: '点上面那个按钮，让她说这回合怎么打。',
+    empty: '点击上方按钮，查看这回合怎么打。',
     voice: '按谁的思路',
-    voiceMine: '她的',
+    voiceMine: '桌宠的',
     voiceHis: '你的',
     voiceEmpty: '这边还没数出来 —— 打完一局才会有',
     feedbackTip: '点一下复制邮箱 623263325@qq.com',
     feedbackCopied: '已复制 623263325@qq.com',
     feedbackFail: '复制失败 —— 手动抄一下：623263325@qq.com',
     selfPlayBtn: '这局你来打',
-    selfPlayNote: '按了之后她会气泡里问你一句，你答了才开始。她要先开着「电脑操作」才动得了手。',
+    selfPlayNote: '点击后桌宠会先发起确认，同意后再开始；需先开启「电脑操作」才能代为操作。',
     selfPlayBgNote: '酒馆战棋仅支持实时陪打与局面解读，不支持代打操作。',
-    selfPlaySent: '叫她了 —— 等她气泡里问你',
+    selfPlaySent: '已发起请求 —— 请在气泡中确认',
     selfPlayFail: '没叫到，面板连不上服务端',
     learningOn: '对局学习：开',
     learningOff: '对局学习：暂停',
@@ -67,8 +67,8 @@ const TEXT = {
     bgGold: '金币',
     bgBoard: '阵容',
     bgOpp: '下轮',
-    thoughts: '她最近想到的',
-    thoughtsEmpty: '还没写过。打完一局她可能会记一句。',
+    thoughts: '近期对局想法',
+    thoughtsEmpty: '还没写过，打完一局可能会记一句。',
     feedback: '报 bug / 提需求',
     qqGroup: 'QQ 群 284525159',
     qqGroupTip: '点一下复制群号 284525159',
@@ -153,16 +153,16 @@ const TEXT = {
     myTurn: 'your turn',
     foeTurn: 'their turn',
     quietHint: 'Quiet (suppresses routine turns/alerts; start/end/recovery/stall notices may still fire)',
-    normalHint: 'She speaks up on her own',
+    normalHint: 'Speaks up automatically',
     me: 'you',
     foe: 'foe',
     mana: 'mana',
     hand: 'hand',
     deck: 'deck',
     board: 'atk',
-    ask: 'Ask her about this turn',
+    ask: 'Analyze this turn',
     asking: 'Asking…',
-    sent: 'Sent',
+    sent: 'Request sent',
     noGame: 'No match in progress',
     ended: 'Match over',
     watch: 'Watching the log',
@@ -170,22 +170,22 @@ const TEXT = {
     configFail: 'Log config failed',
     needRestart: 'Restart Hearthstone',
     logStalled: 'Game log truncated',
-    auto: 'Speak up on her own',
+    auto: 'Speak up automatically',
     turns: 'Say something each turn',
     alerts: 'Speak on key moments',
     fail: 'Panel cannot reach the server',
     empty: 'Hit the button above to hear what to play.',
     voice: 'Whose read',
-    voiceMine: 'Hers',
+    voiceMine: 'Companion',
     voiceHis: 'Yours',
     voiceEmpty: 'Nothing counted yet — it needs one finished match',
     feedbackTip: 'Click to copy 623263325@qq.com',
     feedbackCopied: 'Copied 623263325@qq.com',
     feedbackFail: 'Copy failed — the address is 623263325@qq.com',
     selfPlayBtn: 'You take this one',
-    selfPlayNote: 'She will ask you in a bubble first — nothing happens until you say yes. Computer use must be enabled for her to act.',
+    selfPlayNote: 'The companion will ask in a bubble first — nothing happens until you confirm. Computer use must be enabled to act.',
     selfPlayBgNote: 'Battlegrounds only supports live commentary and board advice — auto-play is disabled.',
-    selfPlaySent: 'Asked her — wait for the bubble',
+    selfPlaySent: 'Request sent — confirm in the bubble',
     selfPlayFail: 'Could not reach the server',
     learningOn: 'Match learning: on',
     learningOff: 'Match learning: paused',
@@ -199,8 +199,8 @@ const TEXT = {
     bgGold: 'Gold',
     bgBoard: 'Board',
     bgOpp: 'Next',
-    thoughts: 'On her mind lately',
-    thoughtsEmpty: 'Nothing yet. She writes one after a match now and then.',
+    thoughts: 'Recent match thoughts',
+    thoughtsEmpty: 'Nothing yet. A note may be added after a match.',
     feedback: 'Report a bug / ask for a feature',
     qqGroup: 'QQ group 284525159',
     qqGroupTip: 'Click to copy 284525159',
@@ -906,7 +906,7 @@ function mount(ctx) {
       }
     }, { signal: ctx.signal });
 
-    return { actions, bar, form };
+    return { actions, bar, form, importBtn };
   };
 
   // 两个首屏入口直接打开同一份牌表，分页和代码管理共用本局快照。
@@ -1022,11 +1022,11 @@ function mount(ctx) {
   const learningMsg = el(doc, 'span', 'hs-form-msg', '');
   learningRow.append(learningToggleBtn, learningEvidenceBtn, learningClearBtn, learningMsg);
 
-  // 「按谁的思路」单独一行,不进开关组:那三个是「她开不开口」,
-  // 这一行是「她站在谁的立场」—— 安静模式下照样有意义。
+  // 「按谁的思路」单独一行,不进开关组:那三个是「是否自动开口」,
+  // 这一行是「站在谁的立场」—— 安静模式下照样有意义。
   const voiceRow = el(doc, 'div', 'hs-voice');
 
-  // 「这局你来打」：按钮只是**叫她过来问一句**，不是开关。
+  // 「这局你来打」：按钮只是**发起确认请求**，不是开关。
   // 真正的授权在桌宠那边的气泡问答里 —— 宿主的规矩只认那边的回答。
   const selfPlayRow = el(doc, 'div', 'hs-selfplay');
   const selfPlayBtn = el(doc, 'button', 'hs-selfplay-btn', t.selfPlayBtn);
@@ -1126,6 +1126,41 @@ function mount(ctx) {
       if (event.target.matches('input,textarea,select,[data-tab],.hs-side,.hs-more,.hs-tracker-list')) focusByPage.set(key, event.target);
     }, { signal: ctx.signal });
   }
+  wrap.addEventListener('keydown', (event) => {
+    if (event.key !== 'Escape') return;
+    if (!myDeckUi.form.hidden) {
+      myDeckUi.form.hidden = true;
+      myDeckUi.importBtn.focus();
+      event.preventDefault();
+    } else if (!oppDeckUi.form.hidden) {
+      oppDeckUi.form.hidden = true;
+      oppDeckUi.importBtn.focus();
+      event.preventDefault();
+    } else if (!codes.hidden) {
+      setManage(false);
+      manage.focus();
+      event.preventDefault();
+    } else if (!calForm.hidden) {
+      calForm.hidden = true;
+      calToggle.textContent = t.calibrateBtn;
+      calToggle.focus();
+      event.preventDefault();
+    } else if (adviceBox.open) {
+      adviceBox.open = false;
+      adviceBox.querySelector('summary')?.focus();
+      event.preventDefault();
+    } else if (helpBox.open) {
+      helpBox.open = false;
+      helpBox.querySelector('summary')?.focus();
+      event.preventDefault();
+    } else if (library.current.classList.contains('is-expanded')) {
+      library.current.classList.remove('is-expanded');
+      const foldBtn = library.current.querySelector('.hs-fold');
+      foldBtn?.setAttribute('aria-expanded', 'false');
+      foldBtn?.focus();
+      event.preventDefault();
+    }
+  }, { signal: ctx.signal });
   function showPage(key, target) {
     for (const [id, page] of Object.entries(pages)) {
       page.hidden = id !== key;
@@ -1349,7 +1384,7 @@ function mount(ctx) {
       return item;
     };
     // 主开关别写成「自动开口：自动」这种同义反复 —— 直接说清勾上等于什么:
-    // 勾上 = 她自己会开口;不勾 = 她只看不说,等你在上面那一下。
+    // 勾上 = 默认自主开口;不勾 = 只看不说,等用户点上方按钮。
     const quiet = auto.mode === 'quiet';
     switches.append(
       row('mode', quiet ? t.quietHint : t.normalHint, !quiet, 'primary'),
@@ -1371,10 +1406,10 @@ function mount(ctx) {
    */
   let voiceSig = '';
   /**
-   * 她最近想到的。
+   * 近期对局想法。
    *
    * 没有就显示一句空态 —— 空着一块什么都没有的框，会让人以为坏了。
-   * 每条只给时刻 + 正文：她写的时候自己带局面（「第 12 回合，对面空场」），
+   * 每条只给时刻 + 正文：正文已自带局面（「第 12 回合，对面空场」），
    * 面板再拼一遍「第几回合」是重复。
    */
   const renderThoughts = (list) => {
@@ -1441,10 +1476,12 @@ function mount(ctx) {
     }
     card.className = `hs-card hs-kind-${advice.kind}`;
     card.textContent = advice.text;
-    // 建议换了才动一下,避免每 2 秒闪一次
+    // 建议换了才动一下,避免每 2 秒闪一次（尊重减弱动效偏好）
     if (advice.text !== lastKey) {
       lastKey = advice.text;
-      card.animate?.([{ opacity: 0.35 }, { opacity: 1 }], { duration: 220 });
+      if (!doc.defaultView?.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
+        card.animate?.([{ opacity: 0.35 }, { opacity: 1 }], { duration: 220 });
+      }
     }
   };
 

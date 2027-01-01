@@ -411,7 +411,7 @@ test('P0/P1/P2/DUO 回归：战棋点「这局你来打」不崩且面板不残�
     assert.equal(bgStatus.status.bg.heroName, '巴罗夫领主');
     assert.equal(bgStatus.status.bg.hp, 30);
 
-    // 战棋下点「让她看这回合」照常可用
+    // 战棋下点「分析这回合」照常可用
     pushed.length = 0;
     await ui.invoke('main', 'ask', []);
     await world.chain;
