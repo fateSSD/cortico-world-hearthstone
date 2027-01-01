@@ -146,6 +146,8 @@ export interface PanelStatus {
   phase: PanelPhase;
   /** 一句话说清现在能不能看见对局。面板上没有别的地方放这句话。 */
   note: string;
+  /** 自动配置炉石日志失败时的具体原因与手动补齐指引（与日志可读性分开记录）。 */
+  configProblem?: string;
   turn: number | null;
   myTurn: boolean;
   ended: boolean;
@@ -209,7 +211,7 @@ export function panelAdvice(
 
 export function panelStatus(
   snapshot: GameSnapshot | null,
-  watch: { phase: PanelPhase; path: string | null; note: string },
+  watch: { phase: PanelPhase; path: string | null; note: string; configProblem?: string },
   cfg: PanelCfg,
   extra?: { modeLabel?: string; progress?: PanelProgressView; tracker?: PanelTrackerView },
 ): PanelStatus {
@@ -217,6 +219,7 @@ export function panelStatus(
   const base: PanelStatus = {
     phase: watch.path ? watch.phase : 'no-log',
     note: watch.note,
+    ...(watch.configProblem ? { configProblem: watch.configProblem } : {}),
     turn: null,
     myTurn: false,
     ended: false,

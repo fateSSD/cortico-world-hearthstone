@@ -1,18 +1,22 @@
 # 炉石陪打 · cortico-world-hearthstone
 
-Coopani 的 World 扩展（支持**传统对战 + 酒馆战棋双模式自动切换**）。她坐在旁边 100% 只读本地 `Power.log` 看你打炉石：传统模式报血甲、场面、手牌、斩杀、双边记牌、本地对局学习与复盘日记；酒馆战棋 8 人单人模式实时报选英雄、本数金币商店、三连与赛季机制槽位、开战前对手阵容历史与战后结算。
+Coopani 的 World 扩展（支持**传统对战 + 酒馆战棋双模式自动切换**）。她坐在旁边只读本地 `Power.log` 看你打炉石：传统模式报血甲、场面、手牌、斩杀、双边记牌、本地对局学习与复盘日记；酒馆战棋 8 人单人模式实时报选英雄、本数金币商店、三连与赛季机制槽位、开战前对手阵容历史与战后结算。
 
-**只看,不动手。** 不模拟点击、不碰游戏进程、不读内存、不内置胜率模拟（酒馆战棋禁用代打按钮）。
+**对游戏只看、不动手。** 不模拟点击、不碰游戏进程、不读内存、不内置胜率模拟（酒馆战棋禁用代打按钮）。
 
 ## 透明披露与边界
 
-- **联网行为**：
+- **联网行为（四路）**：
   1. 面板「搜卡组」按钮联网拉取 Firestone 公开构筑统计 CDN（`https://static.zerotoheroes.com/api/constructed/stats/decks/...`）并用本地解码器校验卡组代码；
   2. 可选远端卡库热同步（`cardCatalogMetaUrl`，默认留空不联网）；
-  3. 可选模型第二意见（`llmAdvice`，默认关闭；开启后请求用户配置的 OpenAI 兼容端点）。
-- **日志自动配置（可关闭）**：扩展设置项 `worlds.hearthstone.autoConfigureLogs` 默认开启，首次启动会自动补齐炉石 `log.config`（`[Power]` 段）并关闭 `client.config` 的 10MB 上限，修改前均先留存 `.bak` 备份；在设置中关闭后，扩展仅只读已有日志，不改写任何炉石配置文件。
-- **跨 World 只读事件对照**：本地对局学习（默认开启，可暂停/清空）在传统对战结束后，仅通过宿主标准 `host.store.range({ source: 'desktop-pet' })` 只读对照 `desktop-pet` 已播报台词以判断建议是否真实出口，**不依赖也不调用 `desktop-pet` 扩展模块**。
-- **反馈渠道**：QQ 群 `284525159` / [GitHub Issues](https://github.com/fateSSD/cortico-world-hearthstone/issues)。
+  3. 可选传统对战模型第二意见（`llmAdvice`，默认关闭；开启后在 `hearthstone_advice` 期间向配置的 OpenAI 兼容端点发送局面与机械候选）；
+  4. **独立的竞技场推演（`hearthstone_plan(action="generate")`）**：不随 `llmAdvice` 关闭；若已配置兼容模型密钥，在未命中相同牌组缓存或要求重算时，会向配置端点（默认基址 `https://api.deepseek.com`）发送当前竞技场牌表、职业与曲线，可能产生额外模型调用费用。
+  - 另：提示词与工具回执在需要时会建议模型使用宿主已开启的 `browser_search` 或桌宠问询能力，属于宿主工具协作，本包不直接导入或调用其他 World。
+- **静音档（`quiet`）口径**：切到安静档后，抑制常规回合解说和部分告警；**开局、结算、中途恢复与日志停写仍可能发出提醒**（非绝对零唤醒）。
+- **只读与日志自动配置（可关闭）**：对游戏仅只读 `Power.log`。设置项 `worlds.hearthstone.autoConfigureLogs` 默认开启：每次启动检查并补齐炉石 `log.config`（`[Power]` 段 `LogLevel=1`、`FilePrinting=true`、`Verbose=true`），定位到日志后检查并关闭 `client.config` 的 10MB 上限（`[Log]` 段 `FileSizeLimit.Int=-1`），修改前均先留存 `.bak` 备份；在设置中关闭后，扩展仅只读已有日志，不改写任何炉石配置文件。
+- **跨模块信号说明**：本地对局学习（默认开启，可暂停/清空）在传统对战结束后，通过宿主标准 `host.store.range({ source: 'desktop-pet' })` 只读对照 `desktop-pet` 已播报台词以判断建议是否已记录播报；活跃对局期间会向进程内 `Symbol.for('coopanion.hearthstone.liveAt')` 写入活跃时间戳（用于可选听歌让路协作）。**零跨包 import 与运行依赖**。
+- **许可与数据来源**：扩展源代码采用 MIT 协议（见根目录 [`LICENSE`](LICENSE)）；随包精简卡表数据（`src/data/`）来源于 HearthstoneJSON（zhCN 公开数据，Build 260747）；扩展图标为独立创作。
+- **反馈渠道**：邮箱 `623263325@qq.com` / QQ 群 `284525159` / [GitHub Issues](https://github.com/fateSSD/cortico-world-hearthstone/issues)。
 
 ---
 
@@ -30,7 +34,7 @@ Coopani 的 World 扩展（支持**传统对战 + 酒馆战棋双模式自动切
 
 扩展自己会在 `core.log` 里记版本标记(`BUILD_TAG`)、每回合提醒和每次事件推送——真要查,那几行日志比描述准。
 
-Coopani 的 World 页里也有一个「反馈」入口,点开就是往这个邮箱新建一封邮件。
+Coopani 的 World 页里有一个「反馈」入口（按钮直接展示邮箱，点击打开 QQ 邮箱网页版），陪打面板「设置」底部也提供一键复制反馈邮箱与 QQ 群号。
 
 ---
 
@@ -91,7 +95,7 @@ FileSizeLimit.Int=-1
 
 `-1` 是它自己的「无限制」。记牌器(HDT、Firestone)都会写这个键,所以它们从不撞这个问题。
 
-扩展在启动时（当 `autoConfigureLogs` 开启时，默认开；可在设置中关闭）会自己检查并补上这一行（会先留一份 `client.config.bak` 并采用临时文件原子写入）,但**炉石只在启动时读这个文件** —— 所以改完要再退一次炉石才生效。那之后就不会再为这件事打断你。
+扩展在 `autoConfigureLogs` 开启时（默认开，可在设置中关闭），会在每次启动时检查 `log.config`、定位到日志后自动检查并补齐 `client.config` 的这一行（会先留一份 `.bak` 备份并采用临时文件原子写入）,但**炉石只在启动时读这个文件** —— 所以改完要再退一次炉石才生效。那之后就不会再为这件事打断你。
 
 两条从外面绕的路都试过,都不行,别再试:
 
@@ -112,23 +116,26 @@ FileSizeLimit.Int=-1
 |---|---|
 | 系统 | Windows / macOS（读的是炉石写在本地的 `Power.log`） |
 | 宿主 | **Coopani 0.2.22 及以上**（0.2.22 = 内核 `cortico v0.2.17` 最后一次变动那版） |
-| 炉石 | 要有 `Power.log`；第一次启动扩展会替你打开那个开关（还要关掉 10MB 上限，见下文） |
+| 炉石 | 要有 `Power.log`；默认开启 `autoConfigureLogs` 时，每次启动会检查补齐 `log.config`，定位到日志后检查关闭 `client.config` 10MB 上限（可在设置中关闭） |
 | 形象 | 动作名以**当前立绘的词表**为准；换了立绘包，能用的动作跟着变 |
 
 ## 安装
 
-已经用 `link:` 方式挂进了 Coopani 的扩展目录:
+### 普通用户（推荐）
 
+在 Coopanion 的**扩展市场**直接搜索正式包名 `cortico-world-hearthstone` 点击安装。安装后进入「扩展 → 已安装」找到「炉石陪打」，点击激活即可（默认关闭，不会自动启用）。
+
+### 开发者本地挂载（`link:` 方式）
+
+如需基于本地仓库源码开发调试，可在 Coopanion 的扩展目录 `data/extensions/package.json` 中以 `link:` 指向你的本地克隆目录并安装依赖，随后**重启 Coopanion**（ESM 模块不会热替换）再在「扩展 → 已安装」中激活：
+
+```json
+{
+  "dependencies": {
+    "cortico-world-hearthstone": "link:/path/to/your/local/cortico-world-hearthstone"
+  }
+}
 ```
-Coopanion\data\extensions\package.json
-  └─ "cortico-world-hearthstone": "link:../../../WorkBuddy/.../coopani-world-hearthstone"
-Coopanion\data\extensions\node_modules\cortico-world-hearthstone
-  └─ → 本目录（目录联接）
-```
-
-改完代码不用重新安装,junction 指向的就是这里。但**改了代码要重启 Coopani**——ESM 模块不会热替换。
-
-**重启 Coopani 后**,到「扩展 → 已安装」里找到「炉石陪打」,点激活。默认是关着的,不会自己开。
 
 ---
 
@@ -417,7 +424,7 @@ node tools/build-card-table.mjs <cards.json> src/data/cards.json
 
 ## 模型第二意见（默认关）
 
-**默认是关的**,理由很直接:它在 `hearthstone_advice` 里同步 `await`,打开之后你点一下要**多等 3–7 秒** —— 体感就是「卡」。而机械规则(斩杀、交换、墙、疲劳钟)已经够硬,再要一段独立判断的边际价值抵不上这几秒。
+**默认是关的**,理由很直接:它在 `hearthstone_advice` 里同步 `await`,打开之后你点一下要**多等 3–7 秒** —— 体感就是「卡」。而机械规则(斩杀、交换、墙、疲劳钟)已经够硬,再要一段独立判断的边际价值抵不上这几秒。注：`llmAdvice` 仅控制传统对战 `hearthstone_advice` 的第二意见；竞技场推演工具 `hearthstone_plan(action="generate")` 独立读取模型配置，不随本开关关闭。
 
 想开就在配置页打开 `llmAdvice`。打开后末尾会多一段 `【模型的判断】`,来源是 DeepSeek(OpenAI 兼容格式,超时压到 3 秒 —— 宁可拿不到,也别堵着)。
 

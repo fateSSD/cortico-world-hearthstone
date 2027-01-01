@@ -178,7 +178,7 @@ export function matchesPeerNames(stdout: string, names: readonly string[], platf
  */
 export function logSetupHint(platform: Platform = process.platform, home: string = homedir()): string {
   if (platform === 'win32') {
-    return '要让她看得到,得先打开炉石的日志:在 %LOCALAPPDATA%\\Blizzard\\Hearthstone\\log.config 里写 [Power] 段(LogLevel=1、FilePrinting=true),然后重启炉石。装到别的盘的话,在设置里填一下「炉石安装目录」。';
+    return '要让她看得到,得先打开炉石的日志:在 %LOCALAPPDATA%\\Blizzard\\Hearthstone\\log.config 里写 [Power] 段(LogLevel=1、FilePrinting=true、Verbose=true),然后重启炉石。装到别的盘的话,在设置里填一下「炉石安装目录」。';
   }
-  return `要让她看得到,得先打开炉石的日志:在 ${logConfigPath(platform, home)} 里写 [Power] 段(LogLevel=1、FilePrinting=true),然后重启炉石。装在别的位置的话,在设置里填一下「炉石安装目录」。`;
+  return `要让她看得到,得先打开炉石的日志:在 ${logConfigPath(platform, home)} 里写 [Power] 段(LogLevel=1、FilePrinting=true、Verbose=true),然后重启炉石。装在别的位置的话,在设置里填一下「炉石安装目录」。`;
 }

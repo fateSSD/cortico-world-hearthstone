@@ -20,7 +20,7 @@ const TEXT = {
     turn: (n) => `第 ${n} 回合`,
     myTurn: '轮到你',
     foeTurn: '对手回合',
-    quietHint: '她只看不说，等你点',
+    quietHint: '安静档（抑制常规回合与部分告警；开局/结算/停写仍可能提醒）',
     normalHint: '她自己会开口',
     me: '我方生命',
     foe: '对手生命',
@@ -44,9 +44,9 @@ const TEXT = {
     voiceMine: '她的',
     voiceHis: '你的',
     voiceEmpty: '这边还没数出来 —— 打完一局才会有',
-    feedbackTip: '点一下复制邮箱 6316@qq.com',
-    feedbackCopied: '已复制 6316@qq.com',
-    feedbackFail: '复制失败 —— 手动抄一下：6316@qq.com',
+    feedbackTip: '点一下复制邮箱 623263325@qq.com',
+    feedbackCopied: '已复制 623263325@qq.com',
+    feedbackFail: '复制失败 —— 手动抄一下：623263325@qq.com',
     selfPlayBtn: '这局你来打',
     selfPlayNote: '按了之后她会气泡里问你一句，你答了才开始。她要先开着「电脑操作」才动得了手。',
     selfPlayBgNote: '酒馆战棋仅支持实时陪打与局面解读，不支持代打操作。',
@@ -149,7 +149,7 @@ const TEXT = {
     turn: (n) => `Turn ${n}`,
     myTurn: 'your turn',
     foeTurn: 'their turn',
-    quietHint: 'She stays quiet until you ask',
+    quietHint: 'Quiet (suppresses routine turns/alerts; start/end/stall notices may still fire)',
     normalHint: 'She speaks up on her own',
     me: 'you',
     foe: 'foe',
@@ -173,9 +173,9 @@ const TEXT = {
     voiceMine: 'Hers',
     voiceHis: 'Yours',
     voiceEmpty: 'Nothing counted yet — it needs one finished match',
-    feedbackTip: 'Click to copy 6316@qq.com',
-    feedbackCopied: 'Copied 6316@qq.com',
-    feedbackFail: 'Copy failed — the address is 6316@qq.com',
+    feedbackTip: 'Click to copy 623263325@qq.com',
+    feedbackCopied: 'Copied 623263325@qq.com',
+    feedbackFail: 'Copy failed — the address is 623263325@qq.com',
     selfPlayBtn: 'You take this one',
     selfPlayNote: 'She will ask you in a bubble first — nothing happens until you say yes. Computer use must be enabled for her to act.',
     selfPlayBgNote: 'Battlegrounds only supports live commentary and board advice — auto-play is disabled.',
@@ -1042,7 +1042,7 @@ function mount(ctx) {
   feedback.type = 'button';
   feedback.title = t.feedbackTip;
   feedback.addEventListener('click', async () => {
-    const ok = await copyText(doc, '6316@qq.com');
+    const ok = await copyText(doc, '623263325@qq.com');
     feedback.textContent = ok ? t.feedbackCopied : t.feedbackFail;
     feedback.disabled = true;
     ctx.timeout(() => {
@@ -1239,7 +1239,12 @@ function mount(ctx) {
       return;
     }
     if (!status.me || !status.foe) {
-      stats.append(el(doc, 'div', 'hs-note', status.gameMode === 'unsupported' ? t.unavailable : t.noGame));
+      const msg = status.gameMode === 'unsupported'
+        ? t.unavailable
+        : (status.phase === 'no-log' || status.configProblem) && (status.note || status.configProblem)
+          ? (status.note || status.configProblem)
+          : t.noGame;
+      stats.append(el(doc, 'div', 'hs-note hs-note-full', msg));
       return;
     }
     const me = status.me;
@@ -1257,7 +1262,8 @@ function mount(ctx) {
   const renderHead = (status) => {
     const active = status.turn !== null;
     const vs = status.me?.cls && status.foe?.cls ? [status.me.cls, status.foe.cls].join('  /  ') : '';
-    const label = status.modeLabel || (active ? t.live : t.logWait);
+    const hasProblem = !active && (status.phase === 'no-log' || Boolean(status.configProblem));
+    const label = status.modeLabel || (active ? t.live : hasProblem ? t.noLog : t.logWait);
     mode.textContent = [label, vs].filter(Boolean).join('　·　');
     turn.textContent = active ? t.turn(status.turn)
       : status.gameMode === 'unsupported' ? label : status.phase === 'no-log' ? t.noLog : t.noGame;
@@ -1265,7 +1271,7 @@ function mount(ctx) {
     chip(!active || status.ended ? 'off' : status.myTurn ? 'on' : 'idle');
     statusChip.textContent = label;
     brief.textContent = [turn.textContent, who.textContent, status.me && t.mana + ' ' + status.me.mana + ' / ' + status.me.manaMax].filter(Boolean).join('  ·  ');
-    logNote.textContent = status.note || label;
+    logNote.textContent = status.note || status.configProblem || label;
   };
 
   let switchSig = '';

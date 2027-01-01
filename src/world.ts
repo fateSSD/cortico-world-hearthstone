@@ -31,7 +31,7 @@ import { detectAlerts, endMarker, endText, faceOf, lethalText, startText, surpri
 import { panelAdvice, panelAskText, panelStatus, type DeckNoteStatus, type PanelAdvice, type PanelBgView, type PanelProgressView, type PanelStatus, type PanelTrackerView } from './panel.ts';
 import {
   describeLimit, describePowerLogging, ensureLogSizeUnlimited, ensurePowerLogging, installDirFromLog,
-  logConfigPath, type PowerLogResult,
+  logConfigPath, type LogLimitResult, type PowerLogResult,
 } from './log-config.ts';
 import { isPeerRunning } from './peer.ts';
 import { logSetupHint, peerProcessNames } from './platform.ts';
@@ -371,17 +371,17 @@ const RECENT_DECL: Decl = {
 const WATCH_DECL: Decl = {
   name: 'hearthstone_watch',
   description:
-    'Turn your own commentary on or off. "quiet" keeps reading the match but stops pushing turn and moment events, so you only speak when asked; "normal" resumes speaking up by yourself. Use it when the person asks you to shush, or to start commentating again.',
+    'Turn routine commentary on or off. "quiet" keeps reading the match and suppresses routine turn commentary and most alerts (match start, end, mid-game recovery, and log-stall notices may still fire); "normal" resumes full commentary. Use it when the person asks to quiet down, or to resume commentary.',
   parameters: {
     type: 'object',
     additionalProperties: false,
     properties: {
-      mode: { type: 'string', description: 'quiet = stop speaking up on your own; normal = speak up again.', enum: ['quiet', 'normal'] },
+      mode: { type: 'string', description: 'quiet = suppress routine turns and most alerts; normal = resume full commentary.', enum: ['quiet', 'normal'] },
     },
     required: ['mode'],
   },
   tags: ['write'],
-  summary: { zh: '把自动开口关掉或打开(安静看 / 恢复解说)。', en: 'Turns your own commentary off or on again.' },
+  summary: { zh: '切换安静模式或恢复自动解说（安静档抑制常规回合与部分告警）。', en: 'Switches between quiet mode (suppresses routine turns/alerts) and full commentary.' },
 };
 
 const LAST_GAME_DECL: Decl = {
@@ -812,6 +812,8 @@ export class HearthstoneWorld implements World {
    * 日志里不可能有对局数据，这时亮红灯是**如实报告**，不是误报。
    */
   private powerLog: PowerLogResult | null = null;
+  /** 最近一次定位到日志后尝试关闭 client.config 10MB 上限的结果（与日志可读性分开记录）。 */
+  private logLimitResult: LogLimitResult | null = null;
   /**
    * 播放器在不在跑（「听歌时让路」用）。
    *
@@ -1558,6 +1560,7 @@ export class HearthstoneWorld implements World {
     }
     // Power 日志默认是**关的**：开关在用户目录的 log.config 里，很多人从来没建过。
     // 开启 autoConfigureLogs（默认开）时自动补齐并保留 .bak 备份；关闭后扩展仅只读现有日志。
+    this.logLimitResult = null;
     if (this.cfg.autoConfigureLogs !== false) {
       this.powerLog = ensurePowerLogging();
       if (this.powerLog.problem) {
@@ -1771,8 +1774,13 @@ export class HearthstoneWorld implements World {
     // 明明已经好了,却看起来像坏的。
     this.logFullNoted = false;
     if (path) this.ensureLogLimit(path);
+    const cfgIssues = this.configIssuesSummary();
     if (!path) {
-      this.status = { phase: 'no-log', path: null, note: `没找到 Power.log。已找过:${describeSearch({ logPath: this.cfg.logPath, installDir: this.cfg.installDir })}` };
+      this.status = {
+        phase: 'no-log',
+        path: null,
+        note: `没找到 Power.log。已找过:${describeSearch({ logPath: this.cfg.logPath, installDir: this.cfg.installDir })}${cfgIssues ? `；${cfgIssues}` : ''}`,
+      };
       return;
     }
     // 用快照判,不要用 parser.inGame —— 后者只表示「日志里有过一局」,
@@ -1782,15 +1790,26 @@ export class HearthstoneWorld implements World {
       this.status = {
         phase: s.ended ? 'ended' : 'in-game',
         path,
-        note: s.ended ? '这局已经结束。' : `第 ${s.turn} 回合。`,
+        note: `${s.ended ? '这局已经结束。' : `第 ${s.turn} 回合。`}${cfgIssues ? `（自动配置异常：${cfgIssues}）` : ''}`,
       };
       return;
     }
-    // 文件在、却一行对局数据都没有:要么炉石刚启动还没进对局,要么 Power 日志根本没开。
-    // 这两种必须分开 —— 前者一开打就恢复,后者得重启炉石,红灯不能乱亮。
-    // 判据用 powerLog.changed:配置是这次才补上的,那就一定还没重启过,亮红灯是如实报告。
+    // 文件在、却一行对局数据都没有:要么炉石刚启动还没进对局,要么 Power 日志根本没开或自动配置写入失败。
+    // 把配置失败与日志可读性分开判断：无可用对局数据且配置失败时必须直接亮红灯并给出失败项、三项手动配置与重启条件。
     if (looksLikePowerLog(path)) {
-      this.status = { phase: 'watching', path, note: '已连上日志。' };
+      this.status = {
+        phase: 'watching',
+        path,
+        note: cfgIssues ? `已连上日志，但自动配置存在失败项：${cfgIssues}` : '已连上日志。',
+      };
+      return;
+    }
+    if (cfgIssues) {
+      this.status = {
+        phase: 'no-log',
+        path,
+        note: `自动配置炉石日志失败，当前日志文件内尚无对局数据：${cfgIssues}`,
+      };
       return;
     }
     const waitingRestart = this.powerLog?.changed === true;
@@ -1798,7 +1817,7 @@ export class HearthstoneWorld implements World {
       phase: waitingRestart ? 'no-log' : 'watching',
       path,
       note: waitingRestart
-        ? 'Power 日志之前没开,配置已经补好,重启一次炉石就生效。'
+        ? 'Power 日志之前没开,配置已经补好([Power] 段:LogLevel=1、FilePrinting=true、Verbose=true),重启一次炉石就生效。'
         : '文件在,但里面还没有对局数据——炉石刚启动,或还没进对局。',
     };
   }
@@ -4274,12 +4293,39 @@ export class HearthstoneWorld implements World {
     return head + actions.map((a) => `第 ${a.turn} 回合 · ${a.who === 'me' ? '我' : a.who === 'opponent' ? '对手' : '某方'} · ${a.text}`).join('\n');
   }
 
+  /** 自动配置炉石日志的失败摘要（与日志可读性分开记录，失败时明确展示失败项、完整手动配置与重启条件）。 */
+  private configIssuesSummary(): string | null {
+    const items: string[] = [];
+    if (this.powerLog?.problem) {
+      const where = this.powerLog.configPath || logConfigPath();
+      items.push(
+        `log.config（${where}）自动配置失败：${this.powerLog.problem}。请手动在 [Power] 段补齐 LogLevel=1、FilePrinting=true、Verbose=true，保存后重启炉石生效。`,
+      );
+    }
+    if (this.logLimitResult?.problem) {
+      items.push(
+        `client.config（${this.logLimitResult.configPath}）日志上限自动配置失败：${this.logLimitResult.problem}。请手动在 [Log] 段补齐 FileSizeLimit.Int=-1，保存后重启炉石生效。`,
+      );
+    }
+    return items.length ? items.join(' ') : null;
+  }
+
   private noGameReceipt(): string {
+    const cfgIssues = this.configIssuesSummary();
     if (!this.status.path) {
       return [
         '现在看不到对局:没找到炉石的 Power.log。',
         `已找过:${describeSearch({ logPath: this.cfg.logPath, installDir: this.cfg.installDir })}`,
+        ...(cfgIssues ? [`自动配置失败:${cfgIssues}`] : []),
         logSetupHint(),
+      ].join('\n');
+    }
+    // 自动配置失败且尚无可用对局数据时，直接暴露具体失败项、三项手动配置与重启条件，避免只说「等待」。
+    if (cfgIssues) {
+      return [
+        `现在看不到对局:日志在 ${this.status.path},但自动配置炉石日志失败。`,
+        cfgIssues,
+        '若尚未手动开启 Power 日志，请确认 log.config 的 [Power] 段同时包含 LogLevel=1、FilePrinting=true、Verbose=true，改完后重启炉石生效；之前未写入的对局补不回来。',
       ].join('\n');
     }
     // 日志文件在、但里面没有对局数据:最常见的原因不是「没在打」,是 Power 日志压根没开。
@@ -4288,7 +4334,7 @@ export class HearthstoneWorld implements World {
       const where = this.powerLog.configPath || logConfigPath();
       return [
         `现在看不到对局:日志在 ${this.status.path},但里面一行对局数据都没有。`,
-        `原因是炉石的 Power 日志之前没开。已经补好 ${where}([Power] 段:LogLevel=1、FilePrinting=true),**重启一次炉石就生效**。`,
+        `原因是炉石的 Power 日志之前没开。已经补好 ${where}([Power] 段:LogLevel=1、FilePrinting=true、Verbose=true),**重启一次炉石就生效**。`,
         '之前已经打的对局补不回来 —— 那段时间炉石根本没往文件里写。',
       ].join('\n');
     }
@@ -4371,16 +4417,33 @@ export class HearthstoneWorld implements World {
     if (this.logFullNoted) return;
     this.logFullNoted = true;
     const at = this.logStoppedAt();
-    this.status = { ...this.status, note: `炉石日志停在 ${at},后面的事我看不到。` };
-    this.log?.warn('炉石日志写到上限就停笔了 —— 上限本该已被关掉,可能被游戏更新覆盖回去了');
+    const autoOff = this.cfg.autoConfigureLogs === false;
+    const limitErr = this.logLimitResult?.problem;
+    this.status = {
+      ...this.status,
+      note: autoOff
+        ? `炉石日志停在 ${at}（已达 10MB 上限截断）。当前已关闭自动配置，请手动在炉石安装目录 client.config 的 [Log] 段添加 FileSizeLimit.Int=-1 并重启炉石。`
+        : limitErr
+          ? `炉石日志停在 ${at}（已达 10MB 上限截断）。自动修改 client.config 失败（${limitErr}），请手动在 [Log] 段添加 FileSizeLimit.Int=-1 并重启炉石。`
+          : `炉石日志停在 ${at},后面的事我看不到。`,
+    };
+    this.log?.warn(autoOff
+      ? '炉石日志写到 10MB 上限停笔了 —— 当前已关闭 autoConfigureLogs，请手动在 client.config 的 [Log] 段添加 FileSizeLimit.Int=-1 并重启炉石'
+      : limitErr
+        ? `炉石日志写到 10MB 上限停笔了 —— 此前自动修改 client.config 失败（${limitErr}），需手动在 [Log] 段添加 FileSizeLimit.Int=-1 并重启炉石`
+        : '炉石日志写到上限就停笔了 —— 上限本该已被关掉,可能被游戏更新覆盖回去了');
 
     // 补历史时不开口:那是旧账,现在说只会让他去翻一件早就过去的事
     if (quiet) return;
+    const tailText = autoOff
+      ? '当前设置已关闭「自动配置炉石日志」，扩展不会自动修改游戏配置 —— 请手动打开炉石安装目录下的 client.config，在 [Log] 段加入 FileSizeLimit.Int=-1，保存后重启炉石生效。'
+      : limitErr
+        ? `此前自动关闭日志上限失败（${limitErr}）—— 请手动打开炉石安装目录下的 client.config，在 [Log] 段加入 FileSizeLimit.Int=-1，保存后重启炉石生效。`
+        : '上限本来是关掉的,会这样多半是炉石更新把配置覆盖回去了 —— 下次重新启动扩展并连上日志时会尝试重新补齐,这一次只能退一下炉石。';
     this.enqueue(() => this.push(
       'hearthstone.alert',
       'hearthstone.log.stalled',
-      `〔危险·worried〕炉石日志从 ${at} 起就没再写过。这局后面的事,包括最后怎么结束的,我一点都看不到。`
-      + '上限本来是关掉的,会这样多半是炉石更新把配置覆盖回去了 —— 我下次启动会自己补上,这一次只能退一下炉石。',
+      `〔危险·worried〕炉石日志从 ${at} 起就没再写过。这局后面的事,包括最后怎么结束的,我一点都看不到。${tailText}`,
       'flush',
     ));
   }
@@ -4454,12 +4517,16 @@ export class HearthstoneWorld implements World {
    * 之后永久不用再管。
    */
   private ensureLogLimit(logPath: string): void {
-    if (this.cfg.autoConfigureLogs === false) return;
+    if (this.cfg.autoConfigureLogs === false) {
+      this.logLimitResult = null;
+      return;
+    }
     const installDir = installDirFromLog(logPath);
     if (!installDir || this.logLimitChecked.has(installDir)) return;
     this.logLimitChecked.add(installDir);
 
     const result = ensureLogSizeUnlimited(installDir);
+    this.logLimitResult = result;
     if (result.problem) {
       this.log?.warn(`日志上限没改成功:${result.problem}(目录 ${installDir})`);
       return;
@@ -4727,7 +4794,8 @@ export class HearthstoneWorld implements World {
     const modeLabel = snapshot?.meta?.gameType && snapshot.meta.gameType !== 'UNKNOWN'
       ? formatModeLabel(snapshot.meta)
       : undefined;
-    const status = panelStatus(snapshot, this.status, {
+    const cfgProblem = this.configIssuesSummary() ?? undefined;
+    const status = panelStatus(snapshot, { ...this.status, ...(cfgProblem ? { configProblem: cfgProblem } : {}) }, {
       mode: this.cfg.mode,
       speakTurns: this.cfg.speakTurns,
       speakAlerts: this.cfg.speakAlerts,
@@ -5057,23 +5125,27 @@ export class HearthstoneWorld implements World {
     const t = hearthstoneText(language);
     const snapshot = this.lastSnapshot ?? this.parser.snapshot();
     const connected = this.status.path !== null;
-    const phaseState = !connected || this.logFullNoted
+    const cfgIssues = this.configIssuesSummary();
+    const phaseState = !connected || this.logFullNoted || this.status.phase === 'no-log'
       ? 'error'
       : this.status.phase === 'in-game' ? 'online' : this.status.phase === 'ended' ? 'offline' : 'loading';
+    const logHint = !connected
+      ? (cfgIssues ? `${t.lamp.noLog} · ${cfgIssues}` : t.lamp.noLog)
+      : this.status.phase === 'no-log' || this.logFullNoted
+        ? `${this.status.path} · ${this.status.note}`
+        : `${this.status.path}${snapshot ? ` · 第 ${snapshot.turn} 回合` : ''}${cfgIssues ? ` · ${cfgIssues}` : ''}`;
     return {
       label: t.label,
       lamps: [
         {
           label: t.lamp.log,
           state: phaseState,
-          hint: connected
-            ? `${this.status.path}${snapshot ? ` · 第 ${snapshot.turn} 回合` : ''}`
-            : t.lampNoLog,
+          hint: logHint,
         },
         {
           label: t.lamp.mode,
           state: this.cfg.mode === 'quiet' ? 'offline' : 'online',
-          hint: this.cfg.mode === 'quiet' ? t.lampQuiet : t.lampNormal,
+          hint: this.cfg.mode === 'quiet' ? t.lamp.quiet : t.lamp.normal,
         },
       ],
       panels: [{

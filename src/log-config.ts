@@ -30,7 +30,7 @@
  * `/Applications/Hearthstone`。改的仍然是炉石自己的配置文件，备份与「临时文件 + 改名」
  * 那套谨慎标准原样保留。
  */
-import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname } from 'node:path';
 
@@ -222,13 +222,17 @@ export function ensureLogSizeUnlimited(
     }
   }
 
+  const tmp = `${configPath}.tmp`;
+  const tmpExisted = existsSync(tmp);
   try {
     // 无论新建还是覆盖，统一走同目录临时文件 + 改名原子写，避免半截配置被炉石读到。
     mkdirSync(dirname(configPath), { recursive: true });
-    const tmp = `${configPath}.tmp`;
     writeFileSync(tmp, patched.text, 'latin1');
     renameSync(tmp, configPath);
   } catch (error) {
+    if (!tmpExisted) {
+      try { unlinkSync(tmp); } catch { /* 清理失败不影响原错误返回 */ }
+    }
     return {
       ...base,
       before: patched.before,
@@ -410,12 +414,16 @@ export function ensurePowerLogging(configPath = logConfigPath()): PowerLogResult
     }
   }
 
+  const tmp = `${configPath}.tmp`;
+  const tmpExisted = existsSync(tmp);
   try {
     mkdirSync(dirname(configPath), { recursive: true });
-    const tmp = `${configPath}.tmp`;
     writeFileSync(tmp, patched.text, 'latin1');
     renameSync(tmp, configPath);
   } catch (error) {
+    if (!tmpExisted) {
+      try { unlinkSync(tmp); } catch { /* 清理失败不影响原错误返回 */ }
+    }
     return { ...base, backup, problem: `写不进去（${(error as Error).message}）` };
   }
 

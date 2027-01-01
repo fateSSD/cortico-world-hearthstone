@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync, readFileSync, existsSync, rmSync } from 'node:fs';
+import { chmodSync, mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -12,6 +12,8 @@ import {
   patchPowerLogging,
   ensurePowerLogging,
 } from '../src/log-config.ts';
+import { logSetupHint } from '../src/platform.ts';
+import definition from '../src/index.ts';
 
 /**
  * 炉石的日志上限是它自己的一个配置项（`client.config` 的 `Log.FileSizeLimit.Int`），
@@ -239,6 +241,117 @@ test('ensurePowerLogging：建文件、留备份、第二次不再动', () => {
     assert.equal(fourth.changed, true);
     assert.ok(existsSync(nested));
     assert.equal(existsSync(`${nested}.tmp`), false);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('写失败清理 .tmp 且保留原件与 .bak（client.config 与 log.config）', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'hs-cfg-fail-'));
+  const clientCfg = join(dir, 'client.config');
+  const powerCfg = join(dir, 'log.config');
+  try {
+    // 1) 目标只读触发 renameSync EPERM：原件与 .bak 保持完整，且本次创建的 .tmp 必须清理
+    writeFileSync(clientCfg, '[Config]\r\nLocale=zhCN\r\n', 'latin1');
+    chmodSync(clientCfg, 0o444);
+    const rClient = ensureLogSizeUnlimited(dir);
+    assert.equal(rClient.changed, false);
+    assert.ok(rClient.problem, '只读目标应返回失败原因');
+    assert.equal(readFileSync(clientCfg, 'latin1'), '[Config]\r\nLocale=zhCN\r\n', '原件应保持完整');
+    assert.equal(readFileSync(`${clientCfg}.bak`, 'latin1'), '[Config]\r\nLocale=zhCN\r\n', '.bak 应保持完整');
+    assert.equal(existsSync(`${clientCfg}.tmp`), false, 'rename 失败后不得残留 client.config.tmp');
+
+    writeFileSync(powerCfg, '[Config]\r\nKeep=1\r\n', 'latin1');
+    chmodSync(powerCfg, 0o444);
+    const rPower = ensurePowerLogging(powerCfg);
+    assert.equal(rPower.changed, false);
+    assert.ok(rPower.problem, '只读 log.config 应返回失败原因');
+    assert.equal(readFileSync(powerCfg, 'latin1'), '[Config]\r\nKeep=1\r\n', 'log.config 原件应保持完整');
+    assert.equal(readFileSync(`${powerCfg}.bak`, 'latin1'), '[Config]\r\nKeep=1\r\n', 'log.config.bak 应保持完整');
+    assert.equal(existsSync(`${powerCfg}.tmp`), false, 'rename 失败后不得残留 log.config.tmp');
+  } finally {
+    try { chmodSync(clientCfg, 0o666); } catch { /* ignore */ }
+    try { chmodSync(powerCfg, 0o666); } catch { /* ignore */ }
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('logSetupHint 完整包含三项 [Power] 配置', () => {
+  for (const hint of [logSetupHint('win32'), logSetupHint('darwin', '/Users/tester')]) {
+    assert.match(hint, /LogLevel=1/);
+    assert.match(hint, /FilePrinting=true/);
+    assert.match(hint, /Verbose=true/);
+  }
+});
+
+test('关闭 autoConfigureLogs 遇 10MB 截断不再承诺自动补上，且配置写失败暴露原因与三项手动配置', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'hs-world-cfg-'));
+  const gameDir = join(dir, 'Game');
+  const logDir = join(gameDir, 'Logs', 'Hearthstone_2027_01_01_00_00_00');
+  const logFile = join(logDir, 'Power.log');
+  mkdirSync(logDir, { recursive: true });
+  writeFileSync(logFile, 'D 12:00:00.0000000 SubSpellController - Failed to load spell prefab\n', 'utf8');
+
+  try {
+    // 1) autoConfigureLogs=false + 截断行：文案严禁出现「我下次启动会自己补上」，必须给纯手动指引
+    const pushed = [];
+    const cfgOff = { ...definition.defaults(), autoConfigureLogs: false, logPath: logFile };
+    const wOff = definition.create({
+      id: definition.id, cfg: cfgOff, timezone: 'Asia/Shanghai', botName: 'Coo',
+      botDir: process.cwd(), packageDir: process.cwd(), dataDir: join(dir, 'data-off'), repoRoot: process.cwd(),
+      secret: () => '', storeSecret: () => {}, persist: (p) => Object.assign(cfgOff, p), restart: async () => {},
+    });
+    wOff.host = {
+      log: { info() {}, warn() {}, error() {}, debug() {} },
+      pushEvent: async (ev) => { pushed.push(ev); return {}; },
+    };
+    wOff.onSwitch(logFile);
+    wOff.noteLogFull(false);
+    await wOff.chain;
+    assert.equal(pushed.length, 1);
+    assert.doesNotMatch(pushed[0].text, /我下次启动会自己补上/);
+    assert.match(pushed[0].text, /client\.config/);
+    assert.match(pushed[0].text, /\[Log\]/);
+    assert.match(pushed[0].text, /FileSizeLimit\.Int=-1/);
+    assert.match(pushed[0].text, /重启炉石/);
+
+    // 2) 配置写失败且无可用对局数据：面板状态、红灯与 hearthstone_state 回执均暴露失败原因、三项手动配置与重启条件
+    const cfgFail = { ...definition.defaults(), autoConfigureLogs: true, logPath: logFile };
+    const wFail = definition.create({
+      id: definition.id, cfg: cfgFail, timezone: 'Asia/Shanghai', botName: 'Coo',
+      botDir: process.cwd(), packageDir: process.cwd(), dataDir: join(dir, 'data-fail'), repoRoot: process.cwd(),
+      secret: () => '', storeSecret: () => {}, persist: (p) => Object.assign(cfgFail, p), restart: async () => {},
+    });
+    wFail.powerLog = {
+      configPath: join(dir, 'log.config'),
+      existed: true,
+      before: 'incomplete',
+      changed: false,
+      problem: '写不进去（EPERM: permission denied）',
+    };
+    wFail.onSwitch(logFile);
+
+    const panelRes = await wFail.panelInvoke('main', 'status', []);
+    assert.equal(panelRes.status.phase, 'no-log');
+    assert.ok(panelRes.status.configProblem, '面板状态应暴露 configProblem');
+    assert.match(panelRes.status.note, /EPERM/);
+    assert.match(panelRes.status.note, /LogLevel=1/);
+    assert.match(panelRes.status.note, /FilePrinting=true/);
+    assert.match(panelRes.status.note, /Verbose=true/);
+    assert.match(panelRes.status.note, /重启炉石/);
+
+    const ui = wFail.webUi('zh');
+    assert.equal(ui.lamps[0].state, 'error', '配置写失败且无可用日志时日志灯应亮红灯');
+    assert.match(ui.lamps[0].hint, /EPERM/);
+
+    const stateTool = wFail.tools().find((t) => t.name === 'hearthstone_state');
+    const receipt = await stateTool.handler({}, { log: console, role: 'test' });
+    const receiptText = typeof receipt === 'string' ? receipt : receipt.text;
+    assert.match(receiptText, /EPERM/);
+    assert.match(receiptText, /LogLevel=1/);
+    assert.match(receiptText, /FilePrinting=true/);
+    assert.match(receiptText, /Verbose=true/);
+    assert.match(receiptText, /重启炉石/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

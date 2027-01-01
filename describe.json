@@ -432,14 +432,14 @@
     },
     {
       "name": "hearthstone_watch",
-      "description": "Turn your own commentary on or off. \"quiet\" keeps reading the match but stops pushing turn and moment events, so you only speak when asked; \"normal\" resumes speaking up by yourself. Use it when the person asks you to shush, or to start commentating again.",
+      "description": "Turn routine commentary on or off. \"quiet\" keeps reading the match and suppresses routine turn commentary and most alerts (match start, end, mid-game recovery, and log-stall notices may still fire); \"normal\" resumes full commentary. Use it when the person asks to quiet down, or to resume commentary.",
       "parameters": {
         "type": "object",
         "additionalProperties": false,
         "properties": {
           "mode": {
             "type": "string",
-            "description": "quiet = stop speaking up on your own; normal = speak up again.",
+            "description": "quiet = suppress routine turns and most alerts; normal = resume full commentary.",
             "enum": [
               "quiet",
               "normal"
@@ -454,8 +454,8 @@
         "write"
       ],
       "summary": {
-        "zh": "把自动开口关掉或打开(安静看 / 恢复解说)。",
-        "en": "Turns your own commentary off or on again."
+        "zh": "切换安静模式或恢复自动解说（安静档抑制常规回合与部分告警）。",
+        "en": "Switches between quiet mode (suppresses routine turns/alerts) and full commentary."
       }
     },
     {
