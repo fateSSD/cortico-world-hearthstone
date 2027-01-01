@@ -4378,7 +4378,7 @@ export class HearthstoneWorld implements World {
     const snapshot = isBg ? null : (this.lastSnapshot ?? this.parser.snapshot());
     const stalled = this.logStalled();
     const statusBody = stalled && !this.status.note.includes(stalled)
-      ? `${this.status.note}\n${stalled}`
+      ? `${stalled}\n${this.status.note}`
       : this.status.note;
     const status = this.status.path
       ? `正在读 ${this.status.path}。${statusBody}`

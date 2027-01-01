@@ -698,6 +698,13 @@ test('D2 端到端：分批/同批/冷启动日志截断均持续保留停写原
       const vars = world.envPromptVars();
       assert.match(vars['hs.status'], /10MB 上限截断/, `[${label}] hs.status 必须保留停写原因`);
       assert.match(vars['hs.status'], /FileSizeLimit\.Int=-1/);
+      const hsStatusFirstLine = vars['hs.status'].split('\n')[0];
+      assert.match(hsStatusFirstLine, /10MB 上限截断/, `[${label}] hs.status 首行必须优先显示停写警告`);
+      const stalledIdx = vars['hs.status'].indexOf('10MB 上限截断');
+      const turnIdx = vars['hs.status'].indexOf('第 9 回合');
+      if (turnIdx >= 0) {
+        assert.ok(stalledIdx < turnIdx, `[${label}] hs.status 中停写警告必须严格位于回合文本之前`);
+      }
 
       const stTool = world.tools().find((t) => t.name === 'hearthstone_state');
       const stOut = await stTool.handler({}, { log: console, role: 'test' });
