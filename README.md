@@ -536,7 +536,7 @@ DEEPSEEK_API_KEY
 
 即使自动开口设为安静，也可以点「让她看这回合」发起问询。面板通过 `hearthstone.ask` 发送当前局面，构筑对局有已手选笔记时只提示工具可用。「查看局面建议」展示本地判断。开口时机和思路在面板的「设置」里调整，日志路径、我方身份和模型第二意见等选项在扩展配置页。
 
-面板资源由 `package.json` 的 `cortico.webUiClient` 和 `cortico.webUiStyle` 声明，与扩展通过 `world.webUi().invoke(panel, method, args)` 通信。宿主按包名和版本加载 `webui/panel.js` 与 `webui/panel.css`，更新后仍显示旧布局时，先核对已安装的版本是否为 2.1.3 或更高版本。
+面板资源由 `package.json` 的 `cortico.webUiClient` 和 `cortico.webUiStyle` 声明，与扩展通过 `world.webUi().invoke(panel, method, args)` 通信。宿主按包名和版本加载 `webui/panel.js` 与 `webui/panel.css`，更新后仍显示旧布局时，先核对已安装的版本是否为 2.2.0 或更高版本。
 
 ---
 

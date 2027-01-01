@@ -1,5 +1,20 @@
 # 更新日志
 
+## [2.2.0] - 2027-01-01
+
+- **官方认证合规与打包瘦身**：
+  - 彻底剥离原包内非开源第三方立绘资源目录（`assets/figure-groove-game/`）及相关内置安装逻辑，npm 压缩包体积瘦身至约 `2.25 MB`；
+  - 根目录补齐标准 MIT 协议正文（`LICENSE`）并显式收窄许可披露口径：扩展源代码采用 MIT 协议，随包精简卡表数据来源于 HearthstoneJSON（zhCN 公开数据，Build 260747），扩展图标为独立创作；
+  - 补齐 `cortico.tags` 中的 `internet` 与 `high-cost` 标签，新增 5 张经过随包 Build 260747 卡库机械核验的 `1280×720` WebP 功能示意宣传图（`cortico.screenshots`），并同步精修中英双语简介与安装说明；
+  - 扩展 `.gitattributes` 锁定全部文本文件为纯 LF，消除 Windows 换行漂移风险。
+- **日志自动配置开关与独立诊断体系**：
+  - 新增设置项 `worlds.hearthstone.autoConfigureLogs`（默认开，可关闭）：每次启动检查补齐 `log.config`（`[Power]` 段含 `LogLevel=1`、`FilePrinting=true`、`Verbose=true`），由 `Logs` 路径识别安装目录后检查关闭 `client.config` 的 10MB 上限（`[Log]` 段 `FileSizeLimit.Int=-1`），改前对已有文件留存 `.bak` 备份；覆写采用原子临时文件并在写/改名失败时自动清理 `.tmp`；
+  - 彻底分离「是否定位到文件」「是否存在配置写失败」「是否有可读对局」与「日志上限截断停写」四类状态：无可读对局且配置写失败时持续亮红灯并展示「日志配置失败 / Log config failed」（不再误报未找到日志）；活跃局下诊断区去重保留失败项；遇到 10MB 上限截断时持久化停写原因，在红灯提示、面板诊断区、`hs.status` 首行及活跃局 `hearthstone_state` 回执中优先置顶展示；关闭自动配置遇截断时给出纯手动修复指引。
+- **透明披露、卡库显示与兼容迁移**：
+  - 精准校准安静档（`quiet`）口径（抑制常规回合与部分告警，开局/结算/中途恢复/日志停写仍可能向宿主提交提醒），完整披露四路联网路径（含独立于 `llmAdvice` 的竞技场推演 `hearthstone_plan(action="generate")` 及其潜在模型费用）与跨模块信号边界（`host.store.range` 只读对照 `desktop-pet` 及进程内 `Symbol.for('coopanion.hearthstone.liveAt')` 活跃时间戳）；
+  - 修正战棋酒馆法术在 `hs_lookup_card` 中的「本 / 费」单位显示（如「自然祝福」准确显示 `4本` 而非 `4费`）；统一反馈邮箱为 `623263325@qq.com`；
+  - **迁移提醒**：旧目录 `{dataDir}/mods/bg_season_override.json` 不再自动读取，请核对后移至 `{dataDir}/hearthstone-cards/mods/bg_season_override.json` 并重载扩展；独立模型密钥配置仅读取本扩展专用槽（`CORTICO_HEARTHSTONE_DEEPSEEK_API_KEY`）与通用槽（`DEEPSEEK_API_KEY`），不再兜底旧浏览器专用槽。
+
 ## [2.1.3] - 2026-12-29
 
 - 陪打面板默认展示本局。窄窗首屏可直接切换「我方剩余」和「对手已出」，查看牌名、张数和完整牌表。代码推算与已见记录分开标注，暂时无法核实的张数显示「—」。
