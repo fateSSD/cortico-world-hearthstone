@@ -104,7 +104,7 @@ const TEXT = {
     library: {
       title: '我的卡组', add: '登记卡组', edit: '编辑打法', save: '保存笔记', cancel: '撤销修改',
       remove: '删除', confirm: '确认删除卡组和笔记', use: '设为本局参考', stop: '取消参考',
-      ref: '本局参考', change: '换卡组', manual: '本局手选', model: '模型可按需读取', full: '完整打法与参考设置',
+      ref: '本局参考', change: '换卡组', manageLib: '管理卡组库', manual: '本局手选', model: '模型可按需读取', full: '完整打法与参考设置',
       preview: '这里只显示已保存的本局手选笔记。陪打时，模型可按需读取这份参考。', empty: '尚未选择本局参考',
       newGame: '日志无法确认整套牌，每局要手选。', unsaved: '草稿', savedOnly: '保存到本机，不会自动选用或切换记牌器。',
       stale: '记录已变更，请复制草稿后撤销修改并重试。', unbind: '修改代码会停用此套的记牌和本局参考。',
@@ -238,7 +238,7 @@ const TEXT = {
     myTrackerTitle: 'My Tracker',
     library: {
       title: 'My decks', add: 'Add deck', edit: 'Edit strategy', save: 'Save notes', cancel: 'Discard edits',
-      ref: 'Game notes', change: 'Switch', manual: 'Hand-picked', model: 'Available on request', full: 'Notes & selection',
+      ref: 'Game notes', change: 'Switch', manageLib: 'Manage decks', manual: 'Hand-picked', model: 'Available on request', full: 'Notes & selection',
       preview: 'Only the saved selection is shown here. The model may request it during play.', empty: 'No notes selected',
       newGame: 'Select again each game. Logs cannot verify your full deck.', unsaved: 'Draft', savedOnly: 'Saves locally. Game selection and tracking are separate.',
       stale: 'The deck changed. Copy your draft and discard edits to reload.', unbind: 'Changing the code disables tracking and game notes for this deck.',
@@ -511,7 +511,7 @@ function createDeckLibrary(ctx, invoke, apply, showPage) {
   refTitle.prepend(icon(doc, 'pin'));
   const refHeadActions = box('hs-ref-head-actions');
   const addQuick = button('add', t.add, 'hs-link', 'plus');
-  const change = button('change', t.change, 'hs-link', 'swap');
+  const change = button('change', t.manageLib, 'hs-link', 'cards');
   refHeadActions.append(addQuick, change);
   const summary = box('hs-ref-summary');
   const detail = box('hs-ref-detail');
@@ -525,6 +525,7 @@ function createDeckLibrary(ctx, invoke, apply, showPage) {
   const drafts = new Map();
   let decks = [];
   let state = {};
+  let gameMode = '';
   let selected;
   let draft;
   let pending = false;
@@ -619,6 +620,8 @@ function createDeckLibrary(ctx, invoke, apply, showPage) {
     use.hidden = !record || !state.matchKey || !record.hasNote;
     use.disabled = !active && (edited || Boolean(stale));
     selectionInfo.textContent = active ? t.manual : !state.matchKey ? reason() : !record?.hasNote ? t.noNote : t.newGame;
+    const canSwitchRef = Boolean(state.matchKey) && gameMode !== 'battlegrounds';
+    change.replaceChildren(icon(doc, canSwitchRef ? 'swap' : 'cards'), canSwitchRef ? t.change : t.manageLib);
     for (const item of [add, ...list.children]) {
       const id = item.dataset.id || '';
       item.setAttribute('aria-pressed', String(draft?.id === id));
@@ -720,14 +723,15 @@ function createDeckLibrary(ctx, invoke, apply, showPage) {
   }
   for (const section of [root, current]) section.addEventListener('click', click, { signal: ctx.signal });
 
-  function render(book) {
+  function render(book, mode = '') {
     manageCode.hidden = !book || book.inGame === undefined;
-    const key = JSON.stringify([book?.savedDecks, book?.deckNote]);
+    const key = JSON.stringify([book?.savedDecks, book?.deckNote, mode]);
     if (bookKey === key) {
       if (!previewKey) void previewSaved();
       return;
     }
     bookKey = key;
+    gameMode = mode;
     decks = book?.savedDecks || [];
     state = book?.deckNote || {};
     selected = decks.find((d) => d.id === state.referenceId);
@@ -1683,7 +1687,7 @@ function mount(ctx) {
 
   const renderTracker = (status) => {
     const tr = status.tracker;
-    library.render(tr || status.library);
+    library.render(tr || status.library, latestGameMode);
     latestTracker = tr || null;
     const gameKey = tr?.gameKey ?? status.gameMode;
     if (previousGame !== gameKey) {
