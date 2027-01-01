@@ -17,6 +17,8 @@ export interface CardCatalogEntry {
   mode: 'constructed' | 'battlegrounds' | 'shared';
   cardType: string;
   rawType?: string;
+  tier?: number;
+  cost?: number;
   tierOrCost?: number;
   tribe?: string;
   attack?: number;
@@ -494,6 +496,8 @@ function bgDictToEntry(cardId: string, d: BgMinDictEntry): CardCatalogEntry {
     mode: 'battlegrounds',
     cardType: BG_TYPE_ZH[d.type] ?? d.type,
     rawType: d.type,
+    ...(d.tier !== undefined ? { tier: d.tier } : {}),
+    ...(d.cost !== undefined ? { cost: d.cost } : {}),
     tierOrCost: d.tier ?? d.cost,
     tribe: d.tribes?.length ? d.tribes.join('/') : undefined,
     attack: d.atk,
@@ -521,6 +525,7 @@ function conDictToEntry(cardId: string, d: ConstructedMinDictEntry): CardCatalog
     mode: 'constructed',
     cardType: CONSTRUCTED_TYPE_ZH[d.type] ?? (d.type || '卡牌'),
     rawType: d.type,
+    ...(d.cost !== undefined ? { cost: d.cost } : {}),
     tierOrCost: d.cost,
     tribe: cls && cls !== '中立' ? cls : undefined,
     attack: d.atk,
@@ -762,8 +767,16 @@ export function formatCatalogEntries(entries: readonly CardCatalogEntry[]): stri
     .map((e) => {
       const modeZh = e.mode === 'battlegrounds' ? '战棋' : '传统';
       const headBits = [`[${modeZh}·${e.cardType}]`, e.name, `(${e.cardId})`];
-      if (e.tierOrCost !== undefined && e.rawType !== 'HERO') {
-        headBits.push(e.mode === 'battlegrounds' && e.cardType === '随从' ? `${e.tierOrCost}本` : `${e.tierOrCost}费`);
+      if (e.rawType !== 'HERO') {
+        if (e.mode === 'battlegrounds') {
+          if (e.tier !== undefined) headBits.push(`${e.tier}本`);
+          if (e.cost !== undefined) headBits.push(`${e.cost}费`);
+          if (e.tier === undefined && e.cost === undefined && e.tierOrCost !== undefined) {
+            headBits.push(e.cardType === '随从' ? `${e.tierOrCost}本` : `${e.tierOrCost}费`);
+          }
+        } else if (e.tierOrCost !== undefined) {
+          headBits.push(`${e.tierOrCost}费`);
+        }
       }
       if (e.tribe) headBits.push(e.tribe);
       if (e.mode === 'constructed' && e.rawType === 'SPELL') {

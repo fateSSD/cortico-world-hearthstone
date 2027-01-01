@@ -13,10 +13,15 @@ Coopani 的 World 扩展（支持**传统对战 + 酒馆战棋双模式自动切
   4. **独立的竞技场推演（`hearthstone_plan(action="generate")`）**：不随 `llmAdvice` 关闭；若已配置兼容模型密钥，在未命中相同牌组缓存或要求重算时，会向配置端点（默认基址 `https://api.deepseek.com`）发送当前竞技场牌表、职业与曲线，可能产生额外模型调用费用。
   - 另：提示词与工具回执在需要时会建议模型使用宿主已开启的 `browser_search` 或桌宠问询能力，属于宿主工具协作，本包不直接导入或调用其他 World。
 - **静音档（`quiet`）口径**：切到安静档后，抑制常规回合解说和部分告警；**开局、结算、中途恢复与日志停写仍可能发出提醒**（非绝对零唤醒）。
-- **只读与日志自动配置（可关闭）**：对游戏仅只读 `Power.log`。设置项 `worlds.hearthstone.autoConfigureLogs` 默认开启：每次启动检查并补齐炉石 `log.config`（`[Power]` 段 `LogLevel=1`、`FilePrinting=true`、`Verbose=true`），定位到日志后检查并关闭 `client.config` 的 10MB 上限（`[Log]` 段 `FileSizeLimit.Int=-1`），修改前均先留存 `.bak` 备份；在设置中关闭后，扩展仅只读已有日志，不改写任何炉石配置文件。
+- **只读与日志自动配置（可关闭）**：对游戏仅只读 `Power.log`。设置项 `worlds.hearthstone.autoConfigureLogs` 默认开启：每次启动检查并补齐炉石 `log.config`（`[Power]` 段 `LogLevel=1`、`FilePrinting=true`、`Verbose=true`），由 `Logs` 路径识别安装目录后检查并关闭 `client.config` 的 10MB 上限（`[Log]` 段 `FileSizeLimit.Int=-1`），修改已有文件前均先留存 `.bak` 备份；在设置中关闭后，扩展仅只读已有日志，不改写任何炉石配置文件。
 - **跨模块信号说明**：本地对局学习（默认开启，可暂停/清空）在传统对战结束后，通过宿主标准 `host.store.range({ source: 'desktop-pet' })` 只读对照 `desktop-pet` 已播报台词以判断建议是否已记录播报；活跃对局期间会向进程内 `Symbol.for('coopanion.hearthstone.liveAt')` 写入活跃时间戳（用于可选听歌让路协作）。**零跨包 import 与运行依赖**。
 - **许可与数据来源**：扩展源代码采用 MIT 协议（见根目录 [`LICENSE`](LICENSE)）；随包精简卡表数据（`src/data/`）来源于 HearthstoneJSON（zhCN 公开数据，Build 260747）；扩展图标为独立创作。
 - **反馈渠道**：邮箱 `623263325@qq.com` / QQ 群 `284525159` / [GitHub Issues](https://github.com/fateSSD/cortico-world-hearthstone/issues)。
+
+### 升级与迁移提醒
+
+- **首日微补丁路径变更**：旧目录 `{dataDir}/mods/bg_season_override.json` 不再自动读取；如有自定义别名或赛季覆写补丁，请核对后移至 `{dataDir}/hearthstone-cards/mods/bg_season_override.json` 并**重载扩展**（仅重启炉石不会重建扩展卡库）。
+- **独立模型密钥槽变更**：传统对战第二意见与竞技场独立推演仅读取本扩展专用槽（`CORTICO_HEARTHSTONE_DEEPSEEK_API_KEY`）与通用槽（`DEEPSEEK_API_KEY`），不再兜底旧浏览器扩展密钥槽。
 
 ---
 
@@ -95,7 +100,7 @@ FileSizeLimit.Int=-1
 
 `-1` 是它自己的「无限制」。记牌器(HDT、Firestone)都会写这个键,所以它们从不撞这个问题。
 
-扩展在 `autoConfigureLogs` 开启时（默认开，可在设置中关闭），会在每次启动时检查 `log.config`、定位到日志后自动检查并补齐 `client.config` 的这一行（会先留一份 `.bak` 备份并采用临时文件原子写入）,但**炉石只在启动时读这个文件** —— 所以改完要再退一次炉石才生效。那之后就不会再为这件事打断你。
+扩展在 `autoConfigureLogs` 开启时（默认开，可在设置中关闭），会在每次启动时检查 `log.config`、由 `Logs` 路径识别安装目录后自动检查并补齐 `client.config` 的这一行（会先对已有文件留一份 `.bak` 备份并采用临时文件原子写入）,但**炉石只在启动时读这个文件** —— 所以改完要再退一次炉石才生效。那之后就不会再为这件事打断你。
 
 两条从外面绕的路都试过,都不行,别再试:
 
@@ -116,7 +121,7 @@ FileSizeLimit.Int=-1
 |---|---|
 | 系统 | Windows / macOS（读的是炉石写在本地的 `Power.log`） |
 | 宿主 | **Coopani 0.2.22 及以上**（0.2.22 = 内核 `cortico v0.2.17` 最后一次变动那版） |
-| 炉石 | 要有 `Power.log`；默认开启 `autoConfigureLogs` 时，每次启动会检查补齐 `log.config`，定位到日志后检查关闭 `client.config` 10MB 上限（可在设置中关闭） |
+| 炉石 | 要有 `Power.log`；默认开启 `autoConfigureLogs` 时，每次启动会检查补齐 `log.config`，由 `Logs` 路径识别安装目录后检查关闭 `client.config` 10MB 上限（可在设置中关闭） |
 | 形象 | 动作名以**当前立绘的词表**为准；换了立绘包，能用的动作跟着变 |
 
 ## 安装

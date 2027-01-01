@@ -144,10 +144,16 @@ export interface PanelBgView {
 
 export interface PanelStatus {
   phase: PanelPhase;
+  /** 是否已经定位到 Power.log 文件（与配置失败/有无可读对局分离，防止已找到文件时误报「没找到对局日志」）。 */
+  logFound?: boolean;
   /** 一句话说清现在能不能看见对局。面板上没有别的地方放这句话。 */
   note: string;
   /** 自动配置炉石日志失败时的具体原因与手动补齐指引（与日志可读性分开记录）。 */
   configProblem?: string;
+  /** 本次自动补齐了 log.config 且尚无可读对局，需重启炉石生效。 */
+  waitingRestart?: boolean;
+  /** 检测到明确日志上限截断行后的停写原因与修复指引（不被后续回合 note 覆盖）。 */
+  stalledReason?: string;
   turn: number | null;
   myTurn: boolean;
   ended: boolean;
@@ -211,15 +217,25 @@ export function panelAdvice(
 
 export function panelStatus(
   snapshot: GameSnapshot | null,
-  watch: { phase: PanelPhase; path: string | null; note: string; configProblem?: string },
+  watch: {
+    phase: PanelPhase;
+    path: string | null;
+    note: string;
+    configProblem?: string;
+    waitingRestart?: boolean;
+    stalledReason?: string;
+  },
   cfg: PanelCfg,
   extra?: { modeLabel?: string; progress?: PanelProgressView; tracker?: PanelTrackerView },
 ): PanelStatus {
   const auto = { mode: cfg.mode, speakTurns: cfg.speakTurns, speakAlerts: cfg.speakAlerts };
   const base: PanelStatus = {
     phase: watch.path ? watch.phase : 'no-log',
+    logFound: watch.path !== null,
     note: watch.note,
     ...(watch.configProblem ? { configProblem: watch.configProblem } : {}),
+    ...(watch.waitingRestart ? { waitingRestart: true } : {}),
+    ...(watch.stalledReason ? { stalledReason: watch.stalledReason } : {}),
     turn: null,
     myTurn: false,
     ended: false,

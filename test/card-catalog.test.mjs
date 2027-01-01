@@ -67,6 +67,16 @@ test('内嵌 4 份瘦身 JSON 校验通过且支持普金卡双向关联', () =>
   const holySpell = searchCardCatalog('生而平等', 'constructed', 'constructed', 2)[0];
   assert.ok(holySpell);
   assert.match(formatCatalogEntries([holySpell]), /神圣派系/);
+
+  // 战棋酒馆法术按数据字段区分「本」与「费」：自然祝福(BG28_845)仅带 tier=4，应显示「4本」而非「4费」；鲜血宝石(BG20_GEM)带 cost=0，应显示「0费」
+  const bgTavernSpell = lookupBgCard('BG28_845');
+  assert.ok(bgTavernSpell);
+  const bgSpellLine = formatCatalogEntries([bgTavernSpell]);
+  assert.match(bgSpellLine, /4本/, `自然祝福应显示 4本，实际：${bgSpellLine}`);
+  assert.doesNotMatch(bgSpellLine, /4费/, `自然祝福不应误标为 4费，实际：${bgSpellLine}`);
+  const bloodGem = lookupBgCard('BG20_GEM');
+  assert.ok(bloodGem);
+  assert.match(formatCatalogEntries([bloodGem]), /0费/);
 });
 
 test('倒排检索与高优先级三层覆写（层3 > 层2 > 层1）及外号别名映射', () => {

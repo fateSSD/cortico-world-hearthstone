@@ -837,6 +837,8 @@ export class HearthstoneWorld implements World {
   private askSeq = 0;
   /** 日志断供只报一次。轮询是每几百毫秒一次,不设这个会连珠炮。 */
   private logFullNoted = false;
+  /** 明确捕获到 Truncating log 截断行后的停写原因与修复指引（仅在切换新 Power.log 或重启时清除，不被后续回合覆盖）。 */
+  private logStalledReason: string | null = null;
   /** 查过日志上限的安装目录 —— 一次启动只查一遍,别每换一次日志就摸一次别人的配置文件。 */
   private readonly logLimitChecked = new Set<string>();
   /** 每回合记一个点,供复盘。 */
@@ -1560,7 +1562,11 @@ export class HearthstoneWorld implements World {
     }
     // Power 日志默认是**关的**：开关在用户目录的 log.config 里，很多人从来没建过。
     // 开启 autoConfigureLogs（默认开）时自动补齐并保留 .bak 备份；关闭后扩展仅只读现有日志。
+    // 启动时清空已查安装目录与旧停写/配置失败状态，确保解除只读后即使复用实例重启也能重试并清除旧错。
+    this.logLimitChecked.clear();
     this.logLimitResult = null;
+    this.logFullNoted = false;
+    this.logStalledReason = null;
     if (this.cfg.autoConfigureLogs !== false) {
       this.powerLog = ensurePowerLogging();
       if (this.powerLog.problem) {
@@ -1773,6 +1779,7 @@ export class HearthstoneWorld implements World {
     // 不清的话:他重启炉石换了新日志,灯还红着,面板还写着「日志停在 14:16」——
     // 明明已经好了,却看起来像坏的。
     this.logFullNoted = false;
+    this.logStalledReason = null;
     if (path) this.ensureLogLimit(path);
     const cfgIssues = this.configIssuesSummary();
     if (!path) {
@@ -1795,20 +1802,21 @@ export class HearthstoneWorld implements World {
       return;
     }
     // 文件在、却一行对局数据都没有:要么炉石刚启动还没进对局,要么 Power 日志根本没开或自动配置写入失败。
-    // 把配置失败与日志可读性分开判断：无可用对局数据且配置失败时必须直接亮红灯并给出失败项、三项手动配置与重启条件。
-    if (looksLikePowerLog(path)) {
-      this.status = {
-        phase: 'watching',
-        path,
-        note: cfgIssues ? `已连上日志，但自动配置存在失败项：${cfgIssues}` : '已连上日志。',
-      };
-      return;
-    }
+    // 把「是否找到文件」「是否存在未解决配置失败」「是否有可读对局」三者彻底分离：
+    // 尚无可读对局且存在未解决配置失败时，必须保持错误状态并给出失败项、三项手动配置与重启条件。
     if (cfgIssues) {
       this.status = {
         phase: 'no-log',
         path,
         note: `自动配置炉石日志失败，当前日志文件内尚无对局数据：${cfgIssues}`,
+      };
+      return;
+    }
+    if (looksLikePowerLog(path)) {
+      this.status = {
+        phase: 'watching',
+        path,
+        note: '已连上日志。',
       };
       return;
     }
@@ -1820,6 +1828,13 @@ export class HearthstoneWorld implements World {
         ? 'Power 日志之前没开,配置已经补好([Power] 段:LogLevel=1、FilePrinting=true、Verbose=true),重启一次炉石就生效。'
         : '文件在,但里面还没有对局数据——炉石刚启动,或还没进对局。',
     };
+  }
+
+  /** 无可读对局时的状态阶段：有未解决配置失败或等待重启时持续保持错误态，绝不被普通非对局错误行冲回 watching。 */
+  private idlePhase(): WatchStatus['phase'] {
+    if (!this.status.path) return 'no-log';
+    if (this.configIssuesSummary() || this.powerLog?.changed === true) return 'no-log';
+    return 'watching';
   }
 
   /**
@@ -1943,7 +1958,7 @@ export class HearthstoneWorld implements World {
     const delta = routed.constructedDelta;
     if (!delta) {
       if (routed.state === 'IDLE' && !this.lastSnapshot) {
-        this.status = { ...this.status, phase: 'watching', note: this.status.note || '日志在跟进,还没遇到对局。' };
+        this.status = { ...this.status, phase: this.idlePhase(), note: this.status.note || '日志在跟进,还没遇到对局。' };
       }
       return;
     }
@@ -1997,7 +2012,7 @@ export class HearthstoneWorld implements World {
     }
 
     if (!snapshot) {
-      this.status = { ...this.status, phase: 'watching', note: this.status.note || '日志在跟进,还没遇到对局。' };
+      this.status = { ...this.status, phase: this.idlePhase(), note: this.status.note || '日志在跟进,还没遇到对局。' };
       return;
     }
 
@@ -4013,7 +4028,11 @@ export class HearthstoneWorld implements World {
         handler: async (args) => {
           const mode = args.mode === 'quiet' ? 'quiet' : 'normal';
           this.opts.persist({ mode });
-          return { text: mode === 'quiet' ? '好,我安静看着,你要我说再问。' : '行,我继续解说。' };
+          return {
+            text: mode === 'quiet'
+              ? '已减少常规解说，开局、结算、中途恢复和日志停写仍可能向宿主提交提醒。'
+              : '行,我继续解说。',
+          };
         },
       },
       {
@@ -4129,8 +4148,9 @@ export class HearthstoneWorld implements World {
   private bgBoardReceipt(includeShop: boolean): string {
     const blocked = this.bgGuardrail();
     if (blocked) return blocked;
+    const stalled = this.logStalled();
     const prefix = this.router.toolHeaderPrefixes(120);
-    return `${prefix}${renderBgBoard(this.bg.snapshot(), includeShop)}`;
+    return `${prefix}${stalled ? `${stalled}\n\n` : ''}${renderBgBoard(this.bg.snapshot(), includeShop)}`;
   }
 
   private bgOpponentHistoryReceipt(heroName?: string): string {
@@ -4312,12 +4332,21 @@ export class HearthstoneWorld implements World {
 
   private noGameReceipt(): string {
     const cfgIssues = this.configIssuesSummary();
+    const stalled = this.logStalledReason;
     if (!this.status.path) {
       return [
         '现在看不到对局:没找到炉石的 Power.log。',
         `已找过:${describeSearch({ logPath: this.cfg.logPath, installDir: this.cfg.installDir })}`,
         ...(cfgIssues ? [`自动配置失败:${cfgIssues}`] : []),
         logSetupHint(),
+      ].join('\n');
+    }
+    // 明确日志截断停写优先展示停写原因与修复指引
+    if (stalled) {
+      return [
+        `现在看不到新对局:日志在 ${this.status.path}。`,
+        stalled,
+        ...(cfgIssues && !stalled.includes(cfgIssues) ? [cfgIssues] : []),
       ].join('\n');
     }
     // 自动配置失败且尚无可用对局数据时，直接暴露具体失败项、三项手动配置与重启条件，避免只说「等待」。
@@ -4348,8 +4377,11 @@ export class HearthstoneWorld implements World {
     const isBg = this.router.state === 'ACTIVE_BG';
     const snapshot = isBg ? null : (this.lastSnapshot ?? this.parser.snapshot());
     const stalled = this.logStalled();
+    const statusBody = stalled && !this.status.note.includes(stalled)
+      ? `${this.status.note}\n${stalled}`
+      : this.status.note;
     const status = this.status.path
-      ? `正在读 ${this.status.path}。${this.status.note}${stalled ? `\n${stalled}` : ''}`
+      ? `正在读 ${this.status.path}。${statusBody}`
       : this.status.note;
     const game = isBg
       ? `${renderBgBoard(this.bg.snapshot(), false)}${stalled ? `\n\n${stalled}` : ''}`
@@ -4419,13 +4451,15 @@ export class HearthstoneWorld implements World {
     const at = this.logStoppedAt();
     const autoOff = this.cfg.autoConfigureLogs === false;
     const limitErr = this.logLimitResult?.problem;
+    const reason = autoOff
+      ? `⚠ 炉石日志停在 ${at}（已达 10MB 上限截断，局面不再更新）。当前已关闭自动配置，请手动在炉石安装目录 client.config 的 [Log] 段添加 FileSizeLimit.Int=-1，保存后重启炉石生效。`
+      : limitErr
+        ? `⚠ 炉石日志停在 ${at}（已达 10MB 上限截断，局面不再更新）。自动修改 client.config 失败（${limitErr}），请手动在 [Log] 段添加 FileSizeLimit.Int=-1，保存后重启炉石生效。`
+        : `⚠ 炉石日志停在 ${at}（已达 10MB 上限截断，局面不再更新）。上限可能被游戏更新覆盖回去了——下次重启扩展并识别到安装目录时会尝试重新补齐，本局需重启炉石恢复。`;
+    this.logStalledReason = reason;
     this.status = {
       ...this.status,
-      note: autoOff
-        ? `炉石日志停在 ${at}（已达 10MB 上限截断）。当前已关闭自动配置，请手动在炉石安装目录 client.config 的 [Log] 段添加 FileSizeLimit.Int=-1 并重启炉石。`
-        : limitErr
-          ? `炉石日志停在 ${at}（已达 10MB 上限截断）。自动修改 client.config 失败（${limitErr}），请手动在 [Log] 段添加 FileSizeLimit.Int=-1 并重启炉石。`
-          : `炉石日志停在 ${at},后面的事我看不到。`,
+      note: reason,
     };
     this.log?.warn(autoOff
       ? '炉石日志写到 10MB 上限停笔了 —— 当前已关闭 autoConfigureLogs，请手动在 client.config 的 [Log] 段添加 FileSizeLimit.Int=-1 并重启炉石'
@@ -4485,6 +4519,8 @@ export class HearthstoneWorld implements World {
    * 比不说话更糟。
    */
   private logStalled(): string | null {
+    // 明确截断行优先级最高：无论是否满 5 分钟或同批/冷启动，都必须优先给出停写原因与修复指引。
+    if (this.logStalledReason) return this.logStalledReason;
     const path = this.status.path;
     if (!path) return null;
     // 不在对局里时日志本来就不动(在主菜单挂着),那不是异常
@@ -4718,6 +4754,10 @@ export class HearthstoneWorld implements World {
     const hisReady = existsSync(hisStylePath(this.styleDir));
     const thoughts = readThoughts(this.diaryDir(), 3);
 
+    const cfgProblem = this.configIssuesSummary() ?? undefined;
+    const stalledReason = this.logStalledReason ?? undefined;
+    const logFound = this.status.path !== null;
+
     if (this.router.state === 'ACTIVE_BG') {
       const bgSnap = this.bg.snapshot();
       const prefix = this.router.toolHeaderPrefixes(120).trim();
@@ -4748,7 +4788,10 @@ export class HearthstoneWorld implements World {
       return {
         status: {
           phase: this.bg.isEnded() ? 'ended' : 'in-game',
+          logFound,
           note: this.status.note,
+          ...(cfgProblem ? { configProblem: cfgProblem } : {}),
+          ...(stalledReason ? { stalledReason } : {}),
           turn: bgSnap.turn,
           myTurn: bgSnap.phase === 'RECRUIT',
           ended: this.bg.isEnded(),
@@ -4771,7 +4814,10 @@ export class HearthstoneWorld implements World {
       return {
         status: {
           phase: this.status.path ? 'watching' : 'no-log',
+          logFound,
           note: this.status.note,
+          ...(cfgProblem ? { configProblem: cfgProblem } : {}),
+          ...(stalledReason ? { stalledReason } : {}),
           turn: null,
           myTurn: false,
           ended: false,
@@ -4794,8 +4840,13 @@ export class HearthstoneWorld implements World {
     const modeLabel = snapshot?.meta?.gameType && snapshot.meta.gameType !== 'UNKNOWN'
       ? formatModeLabel(snapshot.meta)
       : undefined;
-    const cfgProblem = this.configIssuesSummary() ?? undefined;
-    const status = panelStatus(snapshot, { ...this.status, ...(cfgProblem ? { configProblem: cfgProblem } : {}) }, {
+    const waitingRestart = !snapshot && this.powerLog?.changed === true;
+    const status = panelStatus(snapshot, {
+      ...this.status,
+      ...(cfgProblem ? { configProblem: cfgProblem } : {}),
+      ...(waitingRestart ? { waitingRestart: true } : {}),
+      ...(stalledReason ? { stalledReason } : {}),
+    }, {
       mode: this.cfg.mode,
       speakTurns: this.cfg.speakTurns,
       speakAlerts: this.cfg.speakAlerts,
@@ -5123,17 +5174,36 @@ export class HearthstoneWorld implements World {
 
   webUi(language: Language = 'zh'): WorldWebUiDecl {
     const t = hearthstoneText(language);
-    const snapshot = this.lastSnapshot ?? this.parser.snapshot();
+    const isBg = this.router.state === 'ACTIVE_BG';
+    const snapshot = isBg ? null : (this.lastSnapshot ?? this.parser.snapshot());
     const connected = this.status.path !== null;
     const cfgIssues = this.configIssuesSummary();
-    const phaseState = !connected || this.logFullNoted || this.status.phase === 'no-log'
+    const stalledReason = this.logStalledReason;
+    const hasReadableGame = isBg || Boolean(snapshot);
+    const waitingRestart = !hasReadableGame && this.powerLog?.changed === true;
+    const phaseState = !connected || this.logFullNoted || (!hasReadableGame && (Boolean(cfgIssues) || waitingRestart || this.status.phase === 'no-log'))
       ? 'error'
-      : this.status.phase === 'in-game' ? 'online' : this.status.phase === 'ended' ? 'offline' : 'loading';
-    const logHint = !connected
-      ? (cfgIssues ? `${t.lamp.noLog} · ${cfgIssues}` : t.lamp.noLog)
-      : this.status.phase === 'no-log' || this.logFullNoted
-        ? `${this.status.path} · ${this.status.note}`
-        : `${this.status.path}${snapshot ? ` · 第 ${snapshot.turn} 回合` : ''}${cfgIssues ? ` · ${cfgIssues}` : ''}`;
+      : isBg
+        ? (this.bg.isEnded() ? 'offline' : 'online')
+        : snapshot
+          ? (snapshot.ended ? 'offline' : 'online')
+          : this.status.phase === 'ended' ? 'offline' : 'loading';
+    let logHint: string;
+    if (!connected) {
+      logHint = cfgIssues ? `${t.lamp.noLog} · ${cfgIssues}` : t.lamp.noLog;
+    } else {
+      const hintParts: string[] = [this.status.path!];
+      if (stalledReason) hintParts.push(stalledReason);
+      if (cfgIssues && !stalledReason?.includes(cfgIssues)) hintParts.push(cfgIssues);
+      if (isBg) {
+        hintParts.push(`酒馆战棋 · 第 ${this.bg.snapshot().turn} 回合`);
+      } else if (snapshot) {
+        hintParts.push(`第 ${snapshot.turn} 回合`);
+      } else if (!stalledReason && !cfgIssues && this.status.note) {
+        hintParts.push(this.status.note);
+      }
+      logHint = hintParts.join(' · ');
+    }
     return {
       label: t.label,
       lamps: [

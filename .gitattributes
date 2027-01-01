@@ -1,8 +1,18 @@
-# 文本规范文件统一锁定 LF，防止 Windows core.autocrlf=true 导致 describe.json 与哈希校验漂移。
-ENV_PROMPT.md text eol=lf
-describe.json text eol=lf
-README.md text eol=lf
-CHANGELOG.md text eol=lf
+# 所有发包与仓库文本文件统一锁定 LF，防止 Windows core.autocrlf=true 引入 CRLF。
+*.ts text eol=lf
+*.js text eol=lf
+*.mjs text eol=lf
+*.cjs text eol=lf
+*.json text eol=lf
+*.md text eol=lf
+*.css text eol=lf
+*.html text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
+*.txt text eol=lf
 LICENSE text eol=lf
-# 保持内嵌卡表与 meta.json 的字节校验一致。
-src/data/bg_season_rules.json text eol=lf
+.gitattributes text eol=lf
+
+# 图片资源显式标记为二进制。
+*.png binary
+*.webp binary

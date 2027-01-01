@@ -16,11 +16,11 @@ const TEXT = {
     helpOffDesc: '没启用，不是坏了 —— 比如模式调成了「安静」，或者这局已经打完了。不用管。',
     helpErr: '红',
     helpErrDesc: '读不到对局，要去处理。原因和怎么办，鼠标停在灯上能看到。',
-    helpWhich: '两盏灯分别是：日志（读得到对局吗）、模式（她会自动开口还是等你说）。',
+    helpWhich: '两盏灯分别是：日志（读得到对局吗）、模式（自动解说还是安静档；安静档仍可能发开局/结算/中途恢复/停写提醒）。',
     turn: (n) => `第 ${n} 回合`,
     myTurn: '轮到你',
     foeTurn: '对手回合',
-    quietHint: '安静档（抑制常规回合与部分告警；开局/结算/停写仍可能提醒）',
+    quietHint: '安静档（抑制常规回合与部分告警；开局/结算/中途恢复/停写仍可能提醒）',
     normalHint: '她自己会开口',
     me: '我方生命',
     foe: '对手生命',
@@ -35,6 +35,9 @@ const TEXT = {
     ended: '这局已经结束',
     watch: '日志在跟进',
     noLog: '没找到对局日志',
+    configFail: '日志配置失败',
+    needRestart: '等待重启炉石',
+    logStalled: '日志已上限停写',
     auto: '自动开口',
     turns: '轮到我时提一句',
     alerts: '关键节点开口',
@@ -145,11 +148,11 @@ const TEXT = {
     helpOffDesc: 'not enabled — that is not a fault. Quiet mode, or the match already ended. Nothing to do.',
     helpErr: 'Red',
     helpErrDesc: 'cannot read the match. Hover the dot for the reason and the fix.',
-    helpWhich: 'The two are: log (can it read the match) and mode (does she speak up by herself).',
+    helpWhich: 'The two are: log (can it read the match) and mode (full commentary or quiet mode; quiet may still send start/end/recovery/stall notices).',
     turn: (n) => `Turn ${n}`,
     myTurn: 'your turn',
     foeTurn: 'their turn',
-    quietHint: 'Quiet (suppresses routine turns/alerts; start/end/stall notices may still fire)',
+    quietHint: 'Quiet (suppresses routine turns/alerts; start/end/recovery/stall notices may still fire)',
     normalHint: 'She speaks up on her own',
     me: 'you',
     foe: 'foe',
@@ -164,6 +167,9 @@ const TEXT = {
     ended: 'Match over',
     watch: 'Watching the log',
     noLog: 'No game log found',
+    configFail: 'Log config failed',
+    needRestart: 'Restart Hearthstone',
+    logStalled: 'Game log truncated',
     auto: 'Speak up on her own',
     turns: 'Say something each turn',
     alerts: 'Speak on key moments',
@@ -1232,6 +1238,7 @@ function mount(ctx) {
         bg.boardSummary,
         bg.mechanics.length ? `机制：${bg.mechanics.join('；')}` : '',
         bg.syncWarning || '',
+        status.stalledReason || '',
       ].filter(Boolean);
       if (metaBits.length) {
         stats.append(el(doc, 'div', 'hs-note hs-note-full', metaBits.join(' | ')));
@@ -1240,10 +1247,12 @@ function mount(ctx) {
     }
     if (!status.me || !status.foe) {
       const msg = status.gameMode === 'unsupported'
-        ? t.unavailable
-        : (status.phase === 'no-log' || status.configProblem) && (status.note || status.configProblem)
-          ? (status.note || status.configProblem)
-          : t.noGame;
+        ? [t.unavailable, status.stalledReason, status.configProblem].filter(Boolean).join('\n')
+        : status.stalledReason
+          ? status.stalledReason
+          : (status.phase === 'no-log' || status.configProblem || status.waitingRestart) && (status.note || status.configProblem)
+            ? (status.note || status.configProblem)
+            : t.noGame;
       stats.append(el(doc, 'div', 'hs-note hs-note-full', msg));
       return;
     }
@@ -1257,21 +1266,58 @@ function mount(ctx) {
       cell(t.mana, `${me.mana}/${me.manaMax}`, 'mana'),
       cell(t.hand, me.hand, 'cards'),
     );
+    if (status.stalledReason) {
+      stats.append(el(doc, 'div', 'hs-note hs-note-full', status.stalledReason));
+    }
   };
 
   const renderHead = (status) => {
     const active = status.turn !== null;
     const vs = status.me?.cls && status.foe?.cls ? [status.me.cls, status.foe.cls].join('  /  ') : '';
-    const hasProblem = !active && (status.phase === 'no-log' || Boolean(status.configProblem));
-    const label = status.modeLabel || (active ? t.live : hasProblem ? t.noLog : t.logWait);
+    const missingFile = status.logFound === false
+      || (status.logFound === undefined && status.phase === 'no-log' && !status.configProblem && !status.waitingRestart);
+    const idleTitle = missingFile
+      ? t.noLog
+      : status.configProblem
+        ? t.configFail
+        : status.waitingRestart
+          ? t.needRestart
+          : status.stalledReason
+            ? t.logStalled
+            : t.noGame;
+    const idleLabel = missingFile
+      ? t.noLog
+      : status.configProblem
+        ? t.configFail
+        : status.waitingRestart
+          ? t.needRestart
+          : status.stalledReason
+            ? t.logStalled
+            : t.logWait;
+    const label = status.modeLabel || (active ? t.live : idleLabel);
     mode.textContent = [label, vs].filter(Boolean).join('　·　');
     turn.textContent = active ? t.turn(status.turn)
-      : status.gameMode === 'unsupported' ? label : status.phase === 'no-log' ? t.noLog : t.noGame;
+      : status.gameMode === 'unsupported' ? label : idleTitle;
     who.textContent = !active ? '' : status.ended ? t.ended : status.bg?.phaseZh || (status.myTurn ? t.myTurn : t.foeTurn);
     chip(!active || status.ended ? 'off' : status.myTurn ? 'on' : 'idle');
-    statusChip.textContent = label;
+    statusChip.textContent = status.stalledReason ? t.logStalled : label;
     brief.textContent = [turn.textContent, who.textContent, status.me && t.mana + ' ' + status.me.mana + ' / ' + status.me.manaMax].filter(Boolean).join('  ·  ');
-    logNote.textContent = status.note || status.configProblem || label;
+
+    // 诊断区：停写原因优先、保留正常回合文案、单独去重展示 configProblem，绝不被回合文案覆盖。
+    const diagParts = [];
+    const pushDiag = (raw) => {
+      const val = String(raw || '').trim();
+      if (!val) return;
+      if (diagParts.some((p) => p.includes(val))) return;
+      for (let i = diagParts.length - 1; i >= 0; i -= 1) {
+        if (val.includes(diagParts[i])) diagParts.splice(i, 1);
+      }
+      diagParts.push(val);
+    };
+    if (status.stalledReason) pushDiag(status.stalledReason);
+    pushDiag(status.note || label);
+    if (status.configProblem) pushDiag(status.configProblem);
+    logNote.textContent = diagParts.join('\n');
   };
 
   let switchSig = '';

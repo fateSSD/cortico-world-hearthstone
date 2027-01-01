@@ -22,7 +22,7 @@ export interface HearthstoneConfigSection extends WorldSection {
   logPath: string;
   /** 炉石装在别处时填它的根目录,自动找日志用。 */
   installDir: string;
-  /** 每次启动是否自动检查补齐 log.config，并在定位到日志后检查关闭 client.config 10MB 上限（改前留 .bak 备份）。关闭后仅只读已有日志。 */
+  /** 每次启动是否自动检查补齐 log.config，并在由 Logs 路径识别安装目录后检查关闭 client.config 10MB 上限（改前对已有文件留 .bak 备份）。关闭后仅只读已有日志。 */
   autoConfigureLogs: boolean;
   /** 哪一方是本地玩家。auto 按日志里的 PLAYER_ID 惯例取 1。 */
   localPlayerId: 'auto' | '1' | '2';
@@ -173,7 +173,7 @@ export function hearthstoneConfigGroups(): ConfigGroup[] {
           'worlds.hearthstone.autoConfigureLogs': {
             type: 'boolean',
             title: '自动配置炉石日志',
-            description: '默认开。每次启动检查并补齐炉石 log.config（[Power] 段含 LogLevel=1、FilePrinting=true、Verbose=true），定位到日志后检查并关闭 client.config 的 10MB 上限（FileSizeLimit.Int=-1），改动前保留 .bak 备份。关闭后扩展仅只读现有日志，不修改任何炉石配置文件。',
+            description: '默认开。每次启动检查并补齐炉石 log.config（[Power] 段含 LogLevel=1、FilePrinting=true、Verbose=true），由 Logs 路径识别安装目录后检查并关闭 client.config 的 10MB 上限（FileSizeLimit.Int=-1），改动已有文件前保留 .bak 备份。关闭后扩展仅只读现有日志，不修改任何炉石配置文件。',
           },
           'worlds.hearthstone.localPlayerId': {
             type: 'string',
@@ -255,7 +255,7 @@ export function hearthstoneConfigGroups(): ConfigGroup[] {
           'worlds.hearthstone.llmAdvice': {
             type: 'boolean',
             title: '问模型要第二意见（默认关）',
-            description: '仅控制传统对战 hearthstone_advice 的模型第二意见：关掉时点一下立刻出结果；开着会多等模型 1–3 秒换一段独立判断。注：竞技场推演工具 hearthstone_plan(action="generate") 独立读取模型配置，不随本开关关闭。',
+            description: '仅控制传统对战 hearthstone_advice 的模型第二意见：关掉时点一下立刻出结果；开着会多等模型 1–3 秒换一段独立判断。注：竞技场推演工具 hearthstone_plan(action="generate") 独立读取模型配置，不随本开关关闭，未命中缓存或强制重算时可能额外调用模型并计费。',
             'x-hot': true,
           },
           'worlds.hearthstone.llmModel': {
