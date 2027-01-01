@@ -67,6 +67,9 @@ const TEXT = {
     bgGold: '金币',
     bgBoard: '阵容',
     bgOpp: '下轮',
+    bgAskHint: '酒馆战棋仅提供局面解读与建议',
+    idleAskHint: '开局后自动启用',
+    endedAskHint: '对局已结束，开下一局后恢复',
     thoughts: '近期对局想法',
     thoughtsEmpty: '还没写过，打完一局可能会记一句。',
     feedback: '报 bug / 提需求',
@@ -199,6 +202,9 @@ const TEXT = {
     bgGold: 'Gold',
     bgBoard: 'Board',
     bgOpp: 'Next',
+    bgAskHint: 'Board advice only in Battlegrounds',
+    idleAskHint: 'Enables when a match starts',
+    endedAskHint: 'Match ended — resumes next game',
     thoughts: 'Recent match thoughts',
     thoughtsEmpty: 'Nothing yet. A note may be added after a match.',
     feedback: 'Report a bug / ask for a feature',
@@ -501,19 +507,20 @@ function createDeckLibrary(ctx, invoke, apply, showPage) {
   root.append(sidebar, editor, preview);
 
   const current = box('hs-reference hs-surface');
-  const refHead = box('hs-between');
-  const refTitle = box('hs-heading', t.ref);
+  const refTitle = box('hs-heading hs-ref-title', t.ref);
   refTitle.prepend(icon(doc, 'pin'));
+  const refHeadActions = box('hs-ref-head-actions');
+  const addQuick = button('add', t.add, 'hs-link', 'plus');
   const change = button('change', t.change, 'hs-link', 'swap');
-  refHead.append(refTitle, change);
+  refHeadActions.append(addQuick, change);
   const summary = box('hs-ref-summary');
   const detail = box('hs-ref-detail');
   const fold = button('expand', t.full, 'hs-link hs-fold', 'down');
-  const refActions = box('hs-between');
+  const refActions = box('hs-between hs-ref-footer');
   refActions.append(button('change', t.model, 'hs-link', 'eye'), button('stop', t.stop));
   const refMsg = box('hs-form-msg');
   refMsg.setAttribute('role', 'status');
-  current.append(refHead, summary, fold, detail, refActions, refMsg);
+  current.append(refTitle, refHeadActions, summary, fold, detail, refActions, refMsg);
 
   const drafts = new Map();
   let decks = [];
@@ -549,10 +556,13 @@ function createDeckLibrary(ctx, invoke, apply, showPage) {
     summary.replaceChildren();
     const on = Boolean(selected);
     current.classList.toggle('has-selection', on);
+    addQuick.hidden = on;
     fold.hidden = detail.hidden = refActions.hidden = !on;
     if (!on) {
-      summary.append(box('hs-empty-title', reason()), box('hs-caption', t.newGame),
-        button('add', t.add, 'hs-link', 'plus'));
+      summary.append(
+        box('hs-empty-title', reason()),
+        ...(state.matchKey ? [box('hs-caption', t.newGame)] : []),
+      );
       previewText.append(box('hs-empty-title', reason()));
       return;
     }
@@ -1106,7 +1116,7 @@ function mount(ctx) {
   const split = el(doc, 'div', 'hs-split');
   split.append(library.current, trackersGrid);
   hero.append(artNode(doc, landscape()), mode, headText, stats);
-  live.append(hero, askRow, split, adviceBox);
+  live.append(hero, askRow, adviceBox, split);
   const section = (label, ...nodes) => {
     const node = el(doc, 'section', 'hs-surface');
     node.append(el(doc, 'div', 'hs-heading', label), ...nodes);
@@ -1255,8 +1265,11 @@ function mount(ctx) {
   const renderStats = (status) => {
     stats.replaceChildren();
     stats.classList.toggle('is-bg', Boolean(status.bg));
-    threat.hidden = !status.foe;
+    threat.classList.remove('is-danger', 'is-muted');
     if (status.bg) {
+      threat.hidden = false;
+      threatText.textContent = t.bgAskHint;
+      threat.classList.add('is-muted');
       const bg = status.bg;
       const hpText = bg.phase === 'HERO_SELECT' && !bg.hp ? '—' : bg.armor ? `${bg.hp}+${bg.armor}` : String(bg.hp);
       stats.append(
@@ -1281,20 +1294,27 @@ function mount(ctx) {
       return;
     }
     if (!status.me || !status.foe) {
+      threat.hidden = false;
+      threatText.textContent = status.ended ? t.endedAskHint : t.idleAskHint;
+      threat.classList.add('is-muted');
       const msg = status.gameMode === 'unsupported'
         ? [t.unavailable, status.stalledReason, status.configProblem].filter(Boolean).join('\n')
         : status.stalledReason
           ? status.stalledReason
           : (status.phase === 'no-log' || status.configProblem || status.waitingRestart) && (status.note || status.configProblem)
             ? (status.note || status.configProblem)
-            : t.noGame;
-      stats.append(el(doc, 'div', 'hs-note hs-note-full', msg));
+            : (status.note || '');
+      if (msg && msg !== turn.textContent) {
+        stats.append(el(doc, 'div', 'hs-note hs-note-full', msg));
+      }
       return;
     }
     const me = status.me;
     const foe = status.foe;
-    threatText.textContent = t.threat(foe.minions, foe.boardAttack);
-    threat.classList.toggle('is-danger', foe.boardAttack >= me.hp + me.armor);
+    threat.hidden = false;
+    threatText.textContent = status.ended ? t.endedAskHint : t.threat(foe.minions, foe.boardAttack);
+    threat.classList.toggle('is-danger', !status.ended && foe.boardAttack >= me.hp + me.armor);
+    threat.classList.toggle('is-muted', Boolean(status.ended));
     stats.append(
       cell(t.me, me.hp, 'heart', me.armor),
       cell(t.foe, foe.hp, 'heart', foe.armor),
@@ -1330,12 +1350,32 @@ function mount(ctx) {
             ? t.logStalled
             : t.logWait;
     const label = status.modeLabel || (active ? t.live : idleLabel);
-    mode.textContent = [label, vs].filter(Boolean).join('　·　');
-    turn.textContent = active ? t.turn(status.turn)
+    const headline = active ? t.turn(status.turn)
       : status.gameMode === 'unsupported' ? label : idleTitle;
+    const modeParts = [];
+    if (label && label !== headline && (active || status.gameMode === 'unsupported' || Boolean(status.modeLabel))) {
+      modeParts.push(label);
+    }
+    if (vs) modeParts.push(vs);
+    const modeLine = modeParts.join('　·　');
+    mode.textContent = modeLine;
+    mode.hidden = !modeLine;
+    turn.textContent = headline;
     who.textContent = !active ? '' : status.ended ? t.ended : status.bg?.phaseZh || (status.myTurn ? t.myTurn : t.foeTurn);
     chip(!active || status.ended ? 'off' : status.myTurn ? 'on' : 'idle');
-    statusChip.textContent = status.stalledReason ? t.logStalled : label;
+    const hasAlert = Boolean(status.stalledReason || status.configProblem || status.waitingRestart || missingFile);
+    statusChip.textContent = status.stalledReason
+      ? t.logStalled
+      : status.configProblem
+        ? t.configFail
+        : status.waitingRestart
+          ? t.needRestart
+          : missingFile
+            ? t.noLog
+            : label;
+    statusChip.dataset.alert = hasAlert ? '1' : '0';
+    // 正常对局时模式已放在横幅中，顶栏状态胶囊仅在异常/告警时显现，避免重复标题。
+    statusChip.hidden = !hasAlert;
     brief.textContent = [turn.textContent, who.textContent, status.me && t.mana + ' ' + status.me.mana + ' / ' + status.me.manaMax].filter(Boolean).join('  ·  ');
 
     // 诊断区：停写原因优先、保留正常回合文案、单独去重展示 configProblem，绝不被回合文案覆盖。
