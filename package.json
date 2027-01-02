@@ -1,6 +1,6 @@
 {
   "name": "cortico-world-hearthstone",
-  "version": "2.2.1",
+  "version": "2.2.2",
   "type": "module",
   "description": "炉石传说双模式桌宠陪打（需 Coopani 0.2.22+）：对游戏只读本地 Power.log（不读内存不注入），自动识别传统对战（天梯/竞技场）与 8 人单人酒馆战棋。支持血甲斩杀核算、双边记牌器、构筑打法笔记、本地对局学习与复盘日记，以及 12,800+ 离线双模式卡库。",
   "author": {
