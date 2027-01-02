@@ -660,3 +660,130 @@ test('战棋终局兜底：LOST 后无名次更新直接 FINAL_GAMEOVER 时绝�
   assert.doesNotMatch(endEv.text, /第 1 名/);
   assert.match(endEv.text, /落败（名次待确认）/);
 });
+
+test('战棋选英雄锁定：BACON_LOCKED_MULLIGAN_HERO 解析、内联写法、解锁覆盖、兜底与换局隔离', () => {
+  const heroDefs = [
+    { id: 104, cardId: 'TB_BaconShop_HERO_52', name: '死亡之翼', zonePos: 4 },
+    { id: 101, cardId: 'TB_BaconShop_HERO_15', name: '堕落的乔治', zonePos: 1 },
+    { id: 103, cardId: 'BG31_HERO_802', name: '阿塔尼斯', zonePos: 3 },
+    { id: 102, cardId: 'TB_BaconShop_HERO_90', name: '希拉斯·暗月', zonePos: 2 },
+  ];
+
+  function buildMulliganLines({ lockedIds = [], inlineLockedIds = [], extraTagChanges = [], heroes = heroDefs } = {}) {
+    const lines = [
+      'D 19:16:40.0000000 GameState.DebugPrintPower() - CREATE_GAME',
+      'D 19:16:40.0000000 GameState.DebugPrintGame() - GameType=GT_BATTLEGROUNDS',
+      'D 19:16:40.0000000 GameState.DebugPrintGame() - FormatType=FT_WILD',
+      'D 19:16:40.0000000 GameState.DebugPrintGame() - PlayerID=2, PlayerName=测试玩家#0001',
+      'D 19:16:40.0000000 GameState.DebugPrintGame() - PlayerID=10, PlayerName=鲍勃',
+      'D 19:16:40.0000000 GameState.DebugPrintPower() -     GameEntity EntityID=1',
+      'D 19:16:40.0000000 GameState.DebugPrintPower() -     Player EntityID=5 PlayerID=2 GameAccountId=[hi=144115211015832391 lo=1]',
+      'D 19:16:40.0000000 GameState.DebugPrintPower() -     Player EntityID=6 PlayerID=10 GameAccountId=[hi=0 lo=0]',
+    ];
+    for (const h of heroes) {
+      lines.push(
+        `D 19:16:40.1000000 GameState.DebugPrintPower() -     FULL_ENTITY - Creating ID=${h.id} CardID=${h.cardId}`,
+        'D 19:16:40.1000000 GameState.DebugPrintPower() -         tag=CARDTYPE value=HERO',
+        'D 19:16:40.1000000 GameState.DebugPrintPower() -         tag=CONTROLLER value=2',
+      );
+      if (inlineLockedIds.includes(h.id)) {
+        lines.push('D 19:16:40.1000000 GameState.DebugPrintPower() -         tag=BACON_LOCKED_MULLIGAN_HERO value=1');
+      }
+    }
+    for (const id of lockedIds) {
+      lines.push(
+        `D 19:16:40.2000000 GameState.DebugPrintPower() -     TAG_CHANGE Entity=${id} tag=BACON_LOCKED_MULLIGAN_HERO value=1`,
+        `D 19:16:40.2000000 PowerTaskList.DebugPrintPower() -     TAG_CHANGE Entity=[id=${id}] tag=BACON_LOCKED_MULLIGAN_HERO value=1`,
+      );
+    }
+    lines.push(...extraTagChanges);
+    lines.push(
+      'D 19:16:40.3000000 GameState.DebugPrintEntityChoices() - id=1 Player=测试玩家#0001 TaskList=1 ChoiceType=MULLIGAN CountMin=1 CountMax=1',
+      'D 19:16:40.3000000 GameState.DebugPrintEntityChoices() -   Source=GameEntity',
+      ...heroes.map((h, i) => `D 19:16:40.3000000 GameState.DebugPrintEntityChoices() -   Entities[${i}]=[entityName=${h.name} id=${h.id} zone=HAND zonePos=${h.zonePos} cardId=${h.cardId} player=2]`),
+    );
+    return lines;
+  }
+
+  function runMulligan(bg, lines) {
+    const events = bg.feed(lines);
+    events.push(...bg.flushChoices());
+    const hs = events.find((e) => e.type === 'hearthstone.bg.hero_select');
+    assert.ok(hs, '应产生 hearthstone.bg.hero_select 事件');
+    return hs;
+  }
+
+  // 1. 真实脱敏样本（2 锁 2 开，TAG_CHANGE 形态，zonePos 乱序）
+  const bg1 = new BattlegroundsEngine();
+  bg1.reset('bg-lock-tag-change');
+  const hs1 = runMulligan(bg1, buildMulliganLines({ lockedIds: [104, 102] }));
+  assert.equal(hs1.trigger, 'flush');
+  assert.match(hs1.text, /可选英雄（仅限以下可选，请只从中推荐）：\n- 堕落的乔治（技能「圣光恩泽」/);
+  assert.match(hs1.text, /- 阿塔尼斯（技能「折跃门」/);
+  assert.match(hs1.text, /未解锁英雄（需战棋通行证，本局无法选择，请勿推荐）：死亡之翼、希拉斯·暗月。/);
+  assert.doesNotMatch(hs1.text, /万物尽焚！|热闹非凡/);
+
+  // 2. FULL_ENTITY 内联写法形态
+  const bg2 = new BattlegroundsEngine();
+  bg2.reset('bg-lock-inline');
+  const hs2 = runMulligan(bg2, buildMulliganLines({ inlineLockedIds: [104, 102] }));
+  assert.equal(hs2.text, hs1.text);
+
+  // 3. 解锁覆盖（value=0）：先单解一个，再全解退回原格式
+  const bg3a = new BattlegroundsEngine();
+  bg3a.reset('bg-unlock-partial');
+  const hs3a = runMulligan(bg3a, buildMulliganLines({
+    lockedIds: [104, 102],
+    extraTagChanges: ['D 19:16:40.2500000 GameState.DebugPrintPower() -     TAG_CHANGE Entity=104 tag=BACON_LOCKED_MULLIGAN_HERO value=0'],
+  }));
+  assert.match(hs3a.text, /- 死亡之翼（技能「万物尽焚！」/);
+  assert.match(hs3a.text, /未解锁英雄（需战棋通行证，本局无法选择，请勿推荐）：希拉斯·暗月。/);
+
+  const bg3b = new BattlegroundsEngine();
+  bg3b.reset('bg-unlock-all');
+  const hs3b = runMulligan(bg3b, buildMulliganLines({
+    lockedIds: [104, 102],
+    extraTagChanges: [
+      'D 19:16:40.2500000 GameState.DebugPrintPower() -     TAG_CHANGE Entity=104 tag=BACON_LOCKED_MULLIGAN_HERO value=0',
+      'D 19:16:40.2500000 GameState.DebugPrintPower() -     TAG_CHANGE Entity=102 tag=BACON_LOCKED_MULLIGAN_HERO value=0',
+    ],
+  }));
+  assert.match(hs3b.text, /选英雄阶段开始。候选英雄：\n- 死亡之翼（技能「万物尽焚！」/);
+  assert.doesNotMatch(hs3b.text, /未解锁英雄|可选英雄/);
+
+  // 4. 全未锁定（4 英雄与 2 英雄无标签）与既有格式一致；直调无技能部分锁定分支也对齐
+  const bg4a = new BattlegroundsEngine();
+  bg4a.reset('bg-all-open-4');
+  const hs4a = runMulligan(bg4a, buildMulliganLines());
+  assert.equal(hs4a.text, hs3b.text);
+  assert.doesNotMatch(hs4a.text, /未解锁英雄/);
+
+  const bg4b = new BattlegroundsEngine();
+  bg4b.reset('bg-all-open-2');
+  const hs4b = runMulligan(bg4b, buildMulliganLines({ heroes: heroDefs.slice(1, 3) }));
+  assert.match(hs4b.text, /选英雄阶段开始。候选英雄：\n- 堕落的乔治/);
+  assert.doesNotMatch(hs4b.text, /未解锁英雄/);
+
+  assert.match(
+    renderBgStartAnchor({ heroes: ['堕落的乔治', '阿塔尼斯'], lockedHeroes: ['死亡之翼', '希拉斯·暗月'], tribes: [] }),
+    /可选英雄（仅限以下可选，请只从中推荐）：堕落的乔治、阿塔尼斯。\n未解锁英雄（需战棋通行证，本局无法选择，请勿推荐）：死亡之翼、希拉斯·暗月。/,
+  );
+
+  // 5. 异常全锁定兜底（4 个全 value=1）
+  const bg5 = new BattlegroundsEngine();
+  bg5.reset('bg-all-locked');
+  const hs5 = runMulligan(bg5, buildMulliganLines({ lockedIds: [104, 101, 103, 102] }));
+  assert.match(hs5.text, /候选英雄（日志均标为未解锁，请以游戏界面为准）：死亡之翼、堕落的乔治、阿塔尼斯、希拉斯·暗月。/);
+  assert.doesNotMatch(hs5.text, /待读取|万物尽焚！|圣光恩泽|折跃门|热闹非凡/);
+
+  // 6. 换局清空隔离：复用相同实体 ID=104 且第 2 局无锁定标签
+  const bg6 = new BattlegroundsEngine();
+  bg6.reset('bg-isolation-1');
+  const first = runMulligan(bg6, buildMulliganLines({ lockedIds: [104] }));
+  assert.match(first.text, /未解锁英雄（需战棋通行证，本局无法选择，请勿推荐）：死亡之翼。/);
+
+  bg6.reset('bg-isolation-2');
+  const second = runMulligan(bg6, buildMulliganLines());
+  assert.match(second.text, /选英雄阶段开始。候选英雄：\n- 死亡之翼（技能「万物尽焚！」/);
+  assert.doesNotMatch(second.text, /未解锁英雄/);
+});

@@ -28,15 +28,27 @@ export function formatStaleLogPrefix(elapsedSec: number): string {
 
 export function renderBgStartAnchor(opts: {
   heroes: readonly string[];
+  lockedHeroes?: readonly string[];
   tribes: readonly string[];
   globalRulesText?: string;
 }): string {
   const hasSkills = opts.heroes.some((h) => h.includes('技能「'));
-  const heroesBlock = !opts.heroes.length
-    ? '候选英雄：待读取。'
-    : hasSkills
-      ? `候选英雄：\n${opts.heroes.map((h) => `- ${h}`).join('\n')}`
-      : `候选英雄：${opts.heroes.join('、')}。`;
+  const locked = opts.lockedHeroes ?? [];
+  let heroesBlock: string;
+  if (!locked.length) {
+    heroesBlock = !opts.heroes.length
+      ? '候选英雄：待读取。'
+      : hasSkills
+        ? `候选英雄：\n${opts.heroes.map((h) => `- ${h}`).join('\n')}`
+        : `候选英雄：${opts.heroes.join('、')}。`;
+  } else if (!opts.heroes.length) {
+    heroesBlock = `候选英雄（日志均标为未解锁，请以游戏界面为准）：${locked.join('、')}。`;
+  } else {
+    const openBlock = hasSkills
+      ? `可选英雄（仅限以下可选，请只从中推荐）：\n${opts.heroes.map((h) => `- ${h}`).join('\n')}`
+      : `可选英雄（仅限以下可选，请只从中推荐）：${opts.heroes.join('、')}。`;
+    heroesBlock = `${openBlock}\n未解锁英雄（需战棋通行证，本局无法选择，请勿推荐）：${locked.join('、')}。`;
+  }
   const tribesSentence = opts.tribes.length >= 5
     ? `本局种族：${opts.tribes.join('、')}。`
     : opts.tribes.length > 0

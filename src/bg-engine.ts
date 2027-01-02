@@ -523,17 +523,24 @@ export class BattlegroundsEngine {
       this.phase = 'HERO_SELECT';
       if (!this.announcedHeroSelect && this.heroSelectOptions.length >= 2) {
         this.announcedHeroSelect = true;
-        const heroNames = this.heroSelectOptions.map((id) => {
+        const selectableHeroes: string[] = [];
+        const lockedHeroes: string[] = [];
+        for (const id of this.heroSelectOptions) {
           const ent = this.entities.get(id);
           const name = this.resolveEntityName(id) || '未知英雄';
+          if (ent?.tags.BACON_LOCKED_MULLIGAN_HERO === '1') {
+            lockedHeroes.push(name);
+            continue;
+          }
           const cat = ent?.cardId ? lookupBgOrShared(ent.cardId) : null;
           if (cat?.heroPowerName) {
             const cost = `${cat.heroPowerCost ?? 0}费`;
             const desc = stripStaticCounter(cat.heroPowerText || '') || '无描述';
-            return `${name}（技能「${cat.heroPowerName}」${cost}：${desc}）`;
+            selectableHeroes.push(`${name}（技能「${cat.heroPowerName}」${cost}：${desc}）`);
+          } else {
+            selectableHeroes.push(name);
           }
-          return name;
-        });
+        }
         const state = this.snapshot();
         this.pendingEvents.push({
           kind: 'hero_select',
@@ -541,7 +548,8 @@ export class BattlegroundsEngine {
           trigger: 'flush',
           senderKey: `hs_bg:${this.matchId}:hero_select`,
           text: renderBgStartAnchor({
-            heroes: heroNames,
+            heroes: selectableHeroes,
+            lockedHeroes,
             tribes: state.availableTribes,
             globalRulesText: formatGlobalRulesBrief(state.seasonMechanics.globalRules),
           }),
